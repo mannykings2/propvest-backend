@@ -43,7 +43,10 @@ services:
     volumes:
       - rabbitmq_data:/var/lib/rabbitmq
     healthcheck:
-      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      # check_port_connectivity probes the AMQP listener (5672) in addition to
+      # the management agent, so service_healthy is only reached once the broker
+      # is actually ready to accept connections — not just when the daemon starts.
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
       interval: 10s
       timeout: 5s
       retries: 10

@@ -67,14 +67,42 @@ type Client struct {
 // New creates a queue client and attempts to connect. It NEVER returns an error:
 // on failure it returns a disabled client (see package doc) so the app can run
 // without RabbitMQ during local development.
+//
+// Connection is retried with exponential backoff for up to ~30 s to handle the
+// window between the container healthcheck passing (management agent up) and the
+// AMQP listener actually being ready to accept connections.
 func New(url string) *Client {
 	c := &Client{url: url}
 	if url == "" {
 		logger.Warn("RABBITMQ_URL not set; async queue disabled (emails/SMS/withdrawals will be skipped)")
 		return c
 	}
-	if err := c.connect(); err != nil {
-		logger.Warn("could not connect to RabbitMQ; running with queue disabled", "error", err)
+
+	const maxAttempts = 6
+	backoff := 1 * time.Second
+	var lastErr error
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		if err := c.connect(); err != nil {
+			lastErr = err
+			if attempt < maxAttempts {
+				logger.Warn("RabbitMQ not ready, retrying",
+					"attempt", attempt,
+					"max", maxAttempts,
+					"backoff", backoff,
+					"error", err,
+				)
+				time.Sleep(backoff)
+				backoff *= 2 // 1s, 2s, 4s, 8s, 16s → total ~31s worst case
+				continue
+			}
+		} else {
+			lastErr = nil
+			break
+		}
+	}
+
+	if lastErr != nil {
+		logger.Warn("could not connect to RabbitMQ; running with queue disabled", "error", lastErr)
 		return c
 	}
 	c.enabled = true

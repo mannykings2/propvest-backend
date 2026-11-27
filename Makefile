@@ -1,4 +1,4 @@
-.PHONY: run build up down tidy test test-unit test-integration test-integration-setup test-integration-teardown migrate-up migrate-down migrate-create migrate-force migrate-version db-backup db-restore-drill
+.PHONY: run build up down compose-build compose-up compose-down tidy test test-unit test-integration test-integration-setup test-integration-teardown migrate-up migrate-down migrate-create migrate-force migrate-version db-backup db-restore-drill
 
 run:
 	@if exist .env.local (copy /Y .env.local .env >nul)
@@ -12,6 +12,32 @@ up:
 
 down:
 	docker compose down
+
+# ───────────────────────────────────────────────────────────────────────────
+# WINDOWS / PODMAN TARGETS
+# Use these on Windows where `docker compose` (the plugin) is unavailable
+# but docker-compose (standalone) + Podman machine are present.
+#
+# Prerequisites (one-time setup):
+#   1. podman machine start podman-machine-default
+#   2. winget install Docker.DockerCompose  (adds docker-compose.exe to PATH)
+#
+# Usage:
+#   make compose-up     # build image (once) then start all 5 services
+#   make compose-down   # stop and remove containers (keeps volumes)
+#   make compose-build  # re-build the image after source changes
+# ───────────────────────────────────────────────────────────────────────────
+DC_EXE ?= docker-compose
+DOCKER_HOST ?= npipe:////./pipe/docker_engine
+
+compose-build:
+	DOCKER_HOST=$(DOCKER_HOST) $(DC_EXE) build api
+
+compose-up: compose-build
+	DOCKER_HOST=$(DOCKER_HOST) $(DC_EXE) up -d
+
+compose-down:
+	DOCKER_HOST=$(DOCKER_HOST) $(DC_EXE) down
 
 tidy:
 	go mod tidy
