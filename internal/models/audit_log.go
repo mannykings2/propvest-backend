@@ -130,4 +130,8 @@ const (
 	AuditActionSTRFiled          = "str.filed"
 	AuditActionSTRUpdated        = "str.updated"
 	AuditActionCTRFiled          = "ctr.filed"
+
+	// Phase 7 (Money layer): an admin changing a fee rate is a pricing change
+	// and must leave the same trail as a risk-rule edit.
+	AuditActionFeeRuleUpdated = "fee_rule.updated"
 )

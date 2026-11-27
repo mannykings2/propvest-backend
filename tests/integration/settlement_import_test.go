@@ -76,7 +76,7 @@ func TestSettlementImport_AutomaticBookAndDedupe(t *testing.T) {
 		},
 		{ExternalRef: "paystack-settlement-88002", Status: "processing", Currency: "NGN"},
 	}}
-	finance := services.NewFinanceService(testDB.DB, paymentRepo, ledgerSvc, fetcher)
+	finance := services.NewFinanceService(testDB.DB, paymentRepo, ledgerSvc, fetcher, nil)
 
 	// A payment we booked — the MATCH line must tie back to it.
 	investor := seedUser(t, testDB, "settlement.import@example.com")
@@ -135,7 +135,7 @@ func TestSettlementImport_AutomaticBookAndDedupe(t *testing.T) {
 		"no double-post of the unmatched line")
 
 	// ── A provider without a settlement feed answers a typed error ──────────
-	noFeed := services.NewFinanceService(testDB.DB, paymentRepo, ledgerSvc, nil)
+	noFeed := services.NewFinanceService(testDB.DB, paymentRepo, ledgerSvc, nil, nil)
 	_, err = noFeed.ImportSettlements(ctx, time.Now())
 	assert.ErrorIs(t, err, services.ErrNoSettlementSource,
 		"mock providers must report 'no feed', not crash or silently no-op")

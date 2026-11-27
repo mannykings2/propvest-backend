@@ -288,7 +288,8 @@ func main() {
 	// every 6 hours, deduped by external_ref. Mock provider → no feed → the
 	// pass logs "provider does not expose settlement reports" and moves on.
 	settlementFetcher, _ := provider.(payments.SettlementFetcher)
-	financeService := services.NewFinanceService(db, paymentRepo, ledgerService, settlementFetcher)
+	financeService := services.NewFinanceService(db, paymentRepo, ledgerService, settlementFetcher,
+		services.NewAuditService(repositories.NewAuditRepository(db)))
 	stopSettlementImport := startSettlementImportWorker(ctx, financeService)
 	defer stopSettlementImport()
 

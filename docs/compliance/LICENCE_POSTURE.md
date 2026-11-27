@@ -68,8 +68,9 @@ but soliciting investors or placing securities may be — **have counsel map
 each party's actual activity** to the current SEC rules rather than relying
 on titles.²
 
-**Consequence for sequencing:** Phase 7 shipped the fee engine (1% capped
-₦2,000 on withdrawal; 10–15% performance fee on distributed profit). If SEC
+**Consequence for sequencing:** Phase 7 shipped the fee engine (0.5% capped
+₦5,000 on withdrawal, plus 2% of an off-plan down payment — both editable in
+`fee_rules` by an admin; 10–15% performance fee on distributed profit). If SEC
 registration is required, fees and marketing of the product cannot go live
 to the public ahead of it — this memo therefore **gates the same go-live
 checkbox** as the compliance pack.

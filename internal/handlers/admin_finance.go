@@ -10,6 +10,7 @@ import (
 	"github.com/mannykings2/propvest-backend/internal/logger"
 	"github.com/mannykings2/propvest-backend/internal/response"
 	"github.com/mannykings2/propvest-backend/internal/services"
+	"gorm.io/gorm"
 )
 
 // AdminFinanceHandler serves the Money layer's admin surface (Phase 7.8):
@@ -35,6 +36,46 @@ func (h *AdminFinanceHandler) GetFees(c *gin.Context) {
 		return
 	}
 	response.Success(c, http.StatusOK, report)
+}
+
+// UpdateFeeRule handles PATCH /api/v1/admin/finance/fees/:code
+//
+// The pricing control for every fee the platform charges: the withdrawal rate
+// and cap, the off-plan subscription rate, and the performance rate. The fee
+// engine reads fee_rules on each charge, so an edit applies to the next request
+// on every replica. Audited with before/after values.
+func (h *AdminFinanceHandler) UpdateFeeRule(c *gin.Context) {
+	id, err := getUserIDFromContext(c)
+	if err != nil {
+		response.Error(c, http.StatusUnauthorized, "unauthorized", nil)
+		return
+	}
+
+	var req services.FeeRuleUpdateInput
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.ValidationError(c, err)
+		return
+	}
+
+	rule, err := h.finance.UpdateFeeRule(auditContext(c),
+		services.Actor{ID: id, Role: c.GetString("role")}, c.Param("code"), req)
+	if err != nil {
+		switch {
+		case errors.Is(err, gorm.ErrRecordNotFound):
+			response.Error(c, http.StatusNotFound, "fee rule not found", nil)
+		case errors.Is(err, services.ErrFeeRuleRejected):
+			// Range/band/unknown-code/inconsistent-cap refusals are the
+			// caller's to fix, so the reason goes back verbatim.
+			response.Error(c, http.StatusUnprocessableEntity, err.Error(), nil)
+		default:
+			// A storage or audit failure is not a bad request, and the SQL
+			// must not be echoed to the admin UI.
+			logger.Error("fee rule update failed", "error", err, "code", c.Param("code"))
+			response.Error(c, http.StatusInternalServerError, "failed to update fee rule", nil)
+		}
+		return
+	}
+	response.SuccessWithMessage(c, http.StatusOK, "fee rule updated", rule)
 }
 
 // ListSettlements handles GET /api/v1/admin/finance/settlements?page=&limit=

@@ -413,6 +413,12 @@ func RegisterRoutes(
 	// `setProjectsList(data || [])` and would crash on {projects: [...]}.
 	offplan := router.Group("/offplan")
 	{
+		// GET /offplan/fees — the subscription fee rule as configured, so the
+		// product screen quotes the price the engine will actually charge.
+		offplan.GET("/fees", offplanHandler.GetFees)
+		// GET /offplan/projects/:id/quote — price, fee and schedule from the same
+		// code path that debits the wallet, so the screen cannot drift.
+		offplan.GET("/projects/:id/quote", offplanHandler.GetQuote)
 		offplan.GET("/projects", offplanHandler.ListProjects)
 		offplan.GET("/projects/:id", offplanHandler.GetProject)
 
@@ -421,7 +427,7 @@ func RegisterRoutes(
 		{
 			// POST /api/v1/offplan/projects/:id/subscribe
 			// Body: {plan_id, finish_type_id} (snake_case). Debits down payment
-			// + 2% fee from the main wallet in one locked transaction.
+			// + the fee_rules fee from the main wallet in one transaction.
 			// Launch policy gate applies (money out of the wallet).
 			authed.POST("/projects/:id/subscribe", middleware.RequireVerifiedAccount(cfg, userRepo), offplanHandler.Subscribe)
 			authed.GET("/subscriptions", offplanHandler.ListSubscriptions)
@@ -640,6 +646,8 @@ func RegisterRoutes(
 	adminFinance.Use(middleware.Auth(cfg, userRepo), middleware.RequireAdmin())
 	{
 		adminFinance.GET("/fees", adminFinanceHandler.GetFees)
+		// Pricing control: edit a rate/cap in fee_rules (audited, cache-busted).
+		adminFinance.PATCH("/fees/:code", adminFinanceHandler.UpdateFeeRule)
 		adminFinance.POST("/fees/sweep", adminFinanceHandler.SweepFees)
 
 		adminFinance.GET("/settlements", adminFinanceHandler.ListSettlements)

@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -44,6 +45,21 @@ type FinanceService interface {
 
 	// ListReconciliationRuns returns the trust-check history (newest-first).
 	ListReconciliationRuns(ctx context.Context, page, limit int) ([]models.ReconciliationRun, int64, error)
+
+	// UpdateFeeRule changes a rate/cap in fee_rules. This is the ONLY way the
+	// pricing of a live fee moves: the engine reads fee_rules, so an edit here
+	// takes effect on the next charge without a deploy. Every edit is audited.
+	UpdateFeeRule(ctx context.Context, actor Actor, code string, in FeeRuleUpdateInput) (*models.FeeRule, error)
+}
+
+// FeeRuleUpdateInput is the PATCH /admin/finance/fees/:code payload. Every
+// field is optional: send only what changes. cap_kobo is in kobo; send
+// clear_cap:true to remove the cap entirely.
+type FeeRuleUpdateInput struct {
+	RateBP   *int   `json:"rate_bp"`   // basis points: 50 = 0.5%
+	CapKobo  *int64 `json:"cap_kobo"`  // absolute ceiling in kobo
+	ClearCap bool   `json:"clear_cap"` // remove the cap (cap_kobo becomes NULL)
+	MinKobo  *int64 `json:"min_kobo"`  // floor in kobo
 }
 
 // SettlementItemInput is one line of a provider settlement report.
@@ -99,6 +115,8 @@ type financeService struct {
 	// settlements is the provider's settlement feed (nil when the configured
 	// provider has none — import then answers ErrNoSettlementSource).
 	settlements payments.SettlementFetcher
+	// audit records fee-rule edits (nil-safe: an omitted recorder skips it).
+	audit AuditService
 }
 
 // PaymentRepositoryLike is the slice of the payment repo settlement matching
@@ -108,8 +126,8 @@ type PaymentRepositoryLike interface {
 	FindByReference(ctx context.Context, reference string) (*models.Payment, error)
 }
 
-func NewFinanceService(db *gorm.DB, paymentRepo PaymentRepositoryLike, ledger LedgerService, settlements payments.SettlementFetcher) FinanceService {
-	return &financeService{db: db, paymentRepo: paymentRepo, ledger: ledger, settlements: settlements}
+func NewFinanceService(db *gorm.DB, paymentRepo PaymentRepositoryLike, ledger LedgerService, settlements payments.SettlementFetcher, audit AuditService) FinanceService {
+	return &financeService{db: db, paymentRepo: paymentRepo, ledger: ledger, settlements: settlements, audit: audit}
 }
 
 // ── Fee report ─────────────────────────────────────────────────────────────
@@ -145,17 +163,155 @@ func (s *financeService) FeeReport(ctx context.Context) (*dtoFeeReport, error) {
 		return nil, fmt.Errorf("fee report: rules: %w", err)
 	}
 
-	// Recent charges straight from the wallet ledger (withdrawals freeze their
-	// fee at initiation; off-plan fees are on their subscription rows).
+	// Recent charges. Withdrawals freeze their fee on the wallet row; an
+	// off-plan fee lives on its subscription row, so it must be unioned in or
+	// the report silently hides half the transaction revenue it just totalled.
 	if err := s.db.WithContext(ctx).Raw(`
-		SELECT reference, type, amount, fee_kobo, created_at
-		FROM wallet_transactions
-		WHERE fee_kobo > 0 OR type = 'fee'
+		SELECT reference, type, amount, fee_kobo, created_at FROM (
+			SELECT reference, type, amount, fee_kobo, created_at
+			FROM wallet_transactions
+			WHERE fee_kobo > 0 OR type = 'fee'
+			UNION ALL
+			SELECT reference, 'offplan_subscription' AS type,
+			       down_payment_kobo + fee_kobo AS amount, fee_kobo, created_at
+			FROM offplan_subscriptions
+			WHERE fee_kobo > 0
+		) charges
 		ORDER BY created_at DESC LIMIT 20`).Scan(&report.RecentFees).Error; err != nil {
 		return nil, fmt.Errorf("fee report: charges: %w", err)
 	}
 
 	return report, nil
+}
+
+// ── Fee rules (admin-editable pricing) ──────────────────────────────────────
+
+// ErrFeeRuleRejected marks a pricing change refused by validation. The handler
+// maps it to 422; anything else is a storage or audit failure and must not be
+// dressed up as a bad request (or leak SQL to the caller).
+var ErrFeeRuleRejected = errors.New("fee rule rejected")
+
+// editableFeeRules is the closed set this endpoint may touch, so a typo or a
+// rule created out of band can never be edited into a live charge.
+var editableFeeRules = map[string]bool{
+	models.FeeRuleWithdrawal:         true,
+	models.FeeRulePerformanceDefault: true,
+	models.FeeRuleOffplan:            true,
+}
+
+// validateFeeRule checks a rule as it will be STORED. Validating the merged
+// rule, not the request, is the point: `{"min_kobo": 2000000}` alone would pass
+// every per-field check and charge a ₦100 withdrawal a ₦20,000 fee.
+func validateFeeRule(rule models.FeeRule) error {
+	reject := func(format string, args ...interface{}) error {
+		return fmt.Errorf("%w: %s", ErrFeeRuleRejected, fmt.Sprintf(format, args...))
+	}
+	if rule.RateBP < 0 {
+		return reject("rate_bp cannot be negative")
+	}
+	if rule.Code == models.FeeRulePerformanceDefault {
+		if rule.RateBP < 1000 || rule.RateBP > 1500 {
+			return reject("performance rate %d bp is outside the 10–15%% band", rule.RateBP)
+		}
+	} else if rule.RateBP > 1000 {
+		return reject("rate %d bp exceeds the 10%% ceiling for %s", rule.RateBP, rule.Code)
+	}
+	if rule.MinKobo < 0 {
+		return reject("min_kobo cannot be negative")
+	}
+	if rule.CapKobo != nil {
+		if *rule.CapKobo < 0 {
+			return reject("cap_kobo cannot be negative")
+		}
+		if rule.MinKobo > *rule.CapKobo {
+			return reject("min_kobo (%d) is above cap_kobo (%d): the floor could never be charged", rule.MinKobo, *rule.CapKobo)
+		}
+	}
+	return nil
+}
+
+// UpdateFeeRule validates and stores a pricing change. Guarantees:
+//   - only the three live fees are editable (not a free-form table)
+//   - the rule is validated as it will be stored, previous value merged with
+//     the edit, so no single field can slip past the per-field checks
+//   - a performance rate stays inside the decided 10–15% band; a transaction
+//     rate stays at or below 10%; floors and caps stay ordered
+//   - the edit lands in the audit log with its before/after values
+//
+// There is no cache to invalidate: the engine reads fee_rules on every charge,
+// so the new price is live for the next request on every replica.
+func (s *financeService) UpdateFeeRule(ctx context.Context, actor Actor, code string, in FeeRuleUpdateInput) (*models.FeeRule, error) {
+	if !editableFeeRules[code] {
+		return nil, fmt.Errorf("%w: %q is not an editable fee rule", ErrFeeRuleRejected, code)
+	}
+	if in.RateBP == nil && in.CapKobo == nil && !in.ClearCap && in.MinKobo == nil {
+		return nil, fmt.Errorf("%w: nothing to update (send rate_bp, cap_kobo, clear_cap or min_kobo)", ErrFeeRuleRejected)
+	}
+	if in.CapKobo != nil && in.ClearCap {
+		// Ambiguous input, not a preference: silently picking one is how a cap
+		// disappears by accident.
+		return nil, fmt.Errorf("%w: send cap_kobo or clear_cap, not both", ErrFeeRuleRejected)
+	}
+
+	var updated models.FeeRule
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var prev models.FeeRule
+		if err := tx.Where("code = ?", code).First(&prev).Error; err != nil {
+			return err
+		}
+
+		next := prev
+		if in.RateBP != nil {
+			next.RateBP = *in.RateBP
+		}
+		if in.CapKobo != nil {
+			next.CapKobo = in.CapKobo
+		} else if in.ClearCap {
+			next.CapKobo = nil
+		}
+		if in.MinKobo != nil {
+			next.MinKobo = *in.MinKobo
+		}
+		if verr := validateFeeRule(next); verr != nil {
+			return verr
+		}
+
+		updates := map[string]interface{}{
+			"rate_bp":    next.RateBP,
+			"cap_kobo":   next.CapKobo,
+			"min_kobo":   next.MinKobo,
+			"updated_at": time.Now(),
+		}
+		if uerr := tx.Model(&models.FeeRule{}).Where("code = ?", code).Updates(updates).Error; uerr != nil {
+			return uerr
+		}
+		if ferr := tx.Where("code = ?", code).First(&updated).Error; ferr != nil {
+			return ferr
+		}
+
+		if s.audit != nil {
+			evt := NewAdminAuditEvent(actor.ID, actor.Role, models.AuditActionFeeRuleUpdated, "fee_rule", &updated.ID,
+				fmt.Sprintf("fee rule %s updated", code))
+			evt.OldValues = map[string]interface{}{
+				"rate_bp": prev.RateBP, "cap_kobo": prev.CapKobo, "min_kobo": prev.MinKobo,
+			}
+			evt.NewValues = map[string]interface{}{
+				"rate_bp": updated.RateBP, "cap_kobo": updated.CapKobo, "min_kobo": updated.MinKobo,
+			}
+			if aerr := s.audit.Record(ctx, tx, evt); aerr != nil {
+				return aerr
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	logger.FromContext(ctx).Info("fee rule updated",
+		"code", code, "rate_bp", updated.RateBP, "cap_kobo", updated.CapKobo,
+		"min_kobo", updated.MinKobo, "actor", actor.ID)
+	return &updated, nil
 }
 
 func (s *financeService) accountRevenue(ctx context.Context, code string) (int64, error) {

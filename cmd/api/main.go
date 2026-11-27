@@ -275,7 +275,7 @@ func main() {
 	// The settlement import needs the provider's settlement feed when it has
 	// one (Paystack/hybrid do; mock doesn't — import then reports 501).
 	settlementFetcher, _ := paymentProvider.(payments.SettlementFetcher)
-	financeService := services.NewFinanceService(database.DB, paymentRepo, ledgerService, settlementFetcher)
+	financeService := services.NewFinanceService(database.DB, paymentRepo, ledgerService, settlementFetcher, auditService)
 	adminFinanceHandler := handlers.NewAdminFinanceHandler(financeService, ledgerService)
 
 	// Phase 9: user-facing data rights + the admin Privacy tab.

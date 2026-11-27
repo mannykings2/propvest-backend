@@ -71,21 +71,22 @@ type LedgerEntry struct {
 
 func (LedgerEntry) TableName() string { return "ledger_entries" }
 
-// Fee-rule codes. Exactly two rules are seeded; the engine refuses to charge a
-// withdrawal without an active transaction rule.
+// Fee-rule codes. The engine refuses to charge a withdrawal or an off-plan
+// subscription without an active rule, so these rows are money, not copy.
 const (
 	FeeRuleWithdrawal         = "withdrawal_transaction_fee"
 	FeeRulePerformanceDefault = "performance_fee_default"
+	FeeRuleOffplan            = "offplan_subscription_fee"
 )
 
-// FeeRule is a configured fee. rate_bp is basis points (100 = 1%); cap_kobo is
-// the absolute ceiling in kobo (the ₦2,000 withdrawal cap is 200000).
+// FeeRule is a configured fee. rate_bp is basis points (50 = 0.5%); cap_kobo is
+// the absolute ceiling in kobo (the ₦5,000 withdrawal cap is 500000).
 type FeeRule struct {
 	ID        uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
 	Code      string    `gorm:"size:60;uniqueIndex;not null" json:"code"`
 	Name      string    `gorm:"size:120;not null" json:"name"`
 	FeeType   string    `gorm:"size:20;not null" json:"fee_type"` // transaction | performance
-	Basis     string    `gorm:"size:40;not null" json:"basis"`    // withdrawal | distributed_profit
+	Basis     string    `gorm:"size:40;not null" json:"basis"`    // withdrawal | distributed_profit | offplan_down_payment
 	RateBP    int       `gorm:"not null;default:0" json:"rate_bp"`
 	CapKobo   *int64    `json:"cap_kobo,omitempty"`
 	MinKobo   int64     `gorm:"not null;default:0" json:"min_kobo"`

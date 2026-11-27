@@ -50,10 +50,53 @@ func (h *OffplanHandler) GetProject(c *gin.Context) {
 	response.Success(c, project)
 }
 
+// GetFees handles GET /api/v1/offplan/fees (public).
+//
+// The off-plan subscription fee exactly as configured, so the product screen's
+// disclosure is driven by fee_rules instead of a hard-coded percentage. Runs
+// before authentication: a price must be readable before anyone signs in.
+func (h *OffplanHandler) GetFees(c *gin.Context) {
+	fee, err := h.offplanService.FeeDisclosure(c.Request.Context())
+	if err != nil {
+		response.Error(c, err)
+		return
+	}
+	response.Success(c, http.StatusOK, fee)
+}
+
+// GetQuote handles GET /api/v1/offplan/projects/:id/quote?finish_type_id=&plan_id=
+// (public).
+//
+// The price, down payment, fee and instalment schedule exactly as Subscribe
+// would compute them, so the screen never quotes a number the engine would not
+// charge. The fee is the same fee: both paths call the same pricing code.
+func (h *OffplanHandler) GetQuote(c *gin.Context) {
+	projectID, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		response.Error(c, http.StatusBadRequest, "Invalid project ID format")
+		return
+	}
+
+	finishTypeID := c.Query("finish_type_id")
+	planID := c.Query("plan_id")
+	if finishTypeID == "" || planID == "" {
+		response.Error(c, http.StatusBadRequest, "finish_type_id and plan_id are required")
+		return
+	}
+
+	quote, err := h.offplanService.Quote(c.Request.Context(), projectID, finishTypeID, planID)
+	if err != nil {
+		response.Error(c, err)
+		return
+	}
+	response.Success(c, http.StatusOK, quote)
+}
+
 // Subscribe handles POST /api/v1/offplan/projects/:id/subscribe (authenticated).
 //
 // Body: { "plan_id": "12m", "finish_type_id": "full" }  (snake_case)
-// Debits the wallet (down payment + 2% fee) and records the subscription.
+// Debits the wallet (down payment + the configured subscription fee) and
+// records the subscription.
 func (h *OffplanHandler) Subscribe(c *gin.Context) {
 	userID, err := getUserIDFromContext(c)
 	if err != nil {

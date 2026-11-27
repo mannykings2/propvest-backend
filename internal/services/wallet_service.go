@@ -383,8 +383,8 @@ func (s *walletService) InitiateWithdrawal(ctx context.Context, userID uuid.UUID
 		}
 	}
 
-	// Step 4: Freeze the withdrawal fee (Phase 7.4: 1% capped at ₦2,000).
-	// Computed once at initiation and stored on the transaction so a later
+	// Step 4: Freeze the withdrawal fee (Phase 7.4: 0.5% capped at ₦5,000 —
+	// admin-editable in fee_rules). Computed once at initiation and stored on the transaction so a later
 	// fee-rule edit cannot change an in-flight withdrawal's maths. Refuses to
 	// proceed when no active rule exists — charging without a rule is a bug.
 	feeKobo, netKobo, ferr := s.ledger.WithdrawalFeeKobo(ctx, req.Amount)

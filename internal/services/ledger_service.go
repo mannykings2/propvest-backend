@@ -3,9 +3,9 @@ package services
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
-	"time"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -64,6 +64,14 @@ type LedgerService interface {
 	// PerformanceFeeKobo = product rate (10–15%) of distributed profit. Never
 	// touches principal. Zero when no rate is configured for the product.
 	PerformanceFeeKobo(ctx context.Context, grossKobo int64, productCode *string) (feeKobo, netKobo int64, err error)
+	// OffplanFeeKobo = the configured subscription fee on an off-plan down
+	// payment (default 2%). Admin-editable through the fee rule, so the rate is
+	// never hard-coded in the subscription path.
+	OffplanFeeKobo(ctx context.Context, downKobo int64) (feeKobo int64, err error)
+	// FeeRule exposes one active rule so a caller that freezes terms (an
+	// off-plan subscription's snapshot) records the rate it actually applied
+	// instead of a copy of the rate it expected.
+	FeeRule(ctx context.Context, code string) (rule models.FeeRule, found bool, err error)
 
 	// Trust checks ------------------------------------------------------------
 	// RunReconciliation executes the nightly checks (trial balance, sub-ledger
@@ -96,16 +104,12 @@ type ledgerService struct {
 
 	mu       sync.RWMutex
 	accounts map[string]uuid.UUID // code → ledger_accounts.id
-
-	feeMu       sync.RWMutex
-	feeRules    map[string]models.FeeRule // code → rule
-	feeLoadedAt time.Time
 }
 
-// feeRuleCacheTTL bounds how stale fee maths may be: a rule edit is picked up
-// within five minutes without a restart, and withdrawals don't pay for a
-// fee_rules query each time.
-const feeRuleCacheTTL = 5 * time.Minute
+// Fee rules are read from the table on every charge, deliberately without a
+// cache: a replicated API must not price a fee from a rule an admin has already
+// changed on another replica, and one indexed row read per charge is far
+// cheaper than being wrong about money.
 
 func NewLedgerService(db *gorm.DB) LedgerService {
 	return &ledgerService{db: db}
@@ -244,7 +248,7 @@ func (s *ledgerService) WithdrawalPaid(ctx context.Context, tx *gorm.DB, userID,
 	if fee > 0 {
 		lines = append(lines, LedgerLine{
 			AccountCode: models.AccountFeeRevenueTransaction, Credit: fee,
-			Description: "Transaction fee (1% capped at ₦2,000)", Ref: ref,
+			Description: "Transaction fee", Ref: ref,
 		})
 	}
 	_, err := s.Post(ctx, tx, lines...)
@@ -316,23 +320,31 @@ func (s *ledgerService) Distribution(ctx context.Context, tx *gorm.DB, userID uu
 // ── Fee engine ─────────────────────────────────────────────────────────────
 
 // feeRuleSeeds are the ONLY fees this platform charges (Phase 7 decision):
-// 1.0% on withdrawals capped at ₦2,000, and a performance fee inside 10–15%.
+// 0.5% on withdrawals capped at ₦5,000, 2% of an off-plan down payment, and a
+// performance fee inside 10–15%. Existing rows are never overwritten — the
+// admin's edit is authoritative (same rule as the risk-rule seeds).
 var feeRuleSeeds = []models.FeeRule{
 	{
 		Code: models.FeeRuleWithdrawal, Name: "Withdrawal transaction fee",
 		FeeType: "transaction", Basis: "withdrawal",
-		RateBP: 100, CapKobo: int64Ptr(200000), // 1% capped at ₦2,000
+		RateBP: 50, CapKobo: int64Ptr(500000), // 0.5% capped at ₦5,000
 	},
 	{
 		Code: models.FeeRulePerformanceDefault, Name: "Performance fee (default)",
 		FeeType: "performance", Basis: "distributed_profit",
 		RateBP: 1250, // 12.5% — mid-band default until a product overrides it
 	},
+	{
+		Code: models.FeeRuleOffplan, Name: "Off-plan subscription fee",
+		FeeType: "transaction", Basis: "offplan_down_payment",
+		RateBP: 200, // 2% of the down payment
+	},
 }
 
 func int64Ptr(v int64) *int64 { return &v }
 
-// EnsureFeeRules seeds the two rules (idempotent) — called with the chart.
+// EnsureFeeRules seeds the rules (idempotent) — called with the chart. A rule
+// the admin has edited is left exactly as they set it.
 func EnsureFeeRules(ctx context.Context, db *gorm.DB) error {
 	for _, rule := range feeRuleSeeds {
 		r := rule
@@ -346,53 +358,49 @@ func EnsureFeeRules(ctx context.Context, db *gorm.DB) error {
 	return nil
 }
 
-func (s *ledgerService) loadFeeRules(ctx context.Context) (map[string]models.FeeRule, error) {
-	s.feeMu.RLock()
-	if s.feeRules != nil && time.Since(s.feeLoadedAt) < feeRuleCacheTTL {
-		rules := s.feeRules
-		s.feeMu.RUnlock()
-		return rules, nil
+// findFeeRule reads one active rule. There is deliberately no cache: a
+// replicated API must never price a fee from a rule an admin has already
+// changed on another replica, and one indexed row read per charge is much
+// cheaper than charging the wrong number.
+func (s *ledgerService) findFeeRule(ctx context.Context, code string) (models.FeeRule, bool, error) {
+	var rule models.FeeRule
+	err := s.db.WithContext(ctx).Where("code = ? AND is_active = ?", code, true).First(&rule).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return models.FeeRule{}, false, nil
 	}
-	s.feeMu.RUnlock()
-
-	var rows []models.FeeRule
-	if err := s.db.WithContext(ctx).Where("is_active = ?", true).Find(&rows).Error; err != nil {
-		return nil, fmt.Errorf("load fee rules: %w", err)
+	if err != nil {
+		return models.FeeRule{}, false, fmt.Errorf("fee engine: load %q: %w", code, err)
 	}
-	m := make(map[string]models.FeeRule, len(rows))
-	for _, r := range rows {
-		m[r.Code] = r
-	}
-	s.feeMu.Lock()
-	s.feeRules = m
-	s.feeLoadedAt = time.Now()
-	s.feeMu.Unlock()
-	return m, nil
+	return rule, true, nil
 }
 
+// feeFromRule applies a rule to a basis. The floor is applied first and the cap
+// last, because a cap is a promise to the customer: with bad data already in the
+// table (a floor above the cap) the customer pays the cap, never the floor. The
+// final clamp means no fee can exceed the amount it is charged on — otherwise a
+// mis-set floor would empty a wallet in one transaction.
 func feeFromRule(rule models.FeeRule, basisKobo int64) int64 {
-	if basisKobo <= 0 || rule.RateBP <= 0 {
+	if basisKobo <= 0 {
 		return 0
 	}
 	fee := basisKobo * int64(rule.RateBP) / 10000
+	if fee < rule.MinKobo {
+		fee = rule.MinKobo // a flat fee is a rule with rate_bp 0 and a floor
+	}
 	if rule.CapKobo != nil && fee > *rule.CapKobo {
 		fee = *rule.CapKobo
 	}
-	if fee < rule.MinKobo {
-		fee = rule.MinKobo
-	}
 	if fee > basisKobo {
-		fee = basisKobo // a fee can never exceed the amount it is charged on
+		fee = basisKobo
 	}
 	return fee
 }
 
 func (s *ledgerService) WithdrawalFeeKobo(ctx context.Context, amountKobo int64) (int64, int64, error) {
-	rules, err := s.loadFeeRules(ctx)
+	rule, ok, err := s.findFeeRule(ctx, models.FeeRuleWithdrawal)
 	if err != nil {
 		return 0, 0, err
 	}
-	rule, ok := rules[models.FeeRuleWithdrawal]
 	if !ok {
 		// Charging without a rule is a bug, not a zero fee.
 		return 0, 0, fmt.Errorf("fee engine: no active withdrawal fee rule")
@@ -402,15 +410,17 @@ func (s *ledgerService) WithdrawalFeeKobo(ctx context.Context, amountKobo int64)
 }
 
 func (s *ledgerService) PerformanceFeeKobo(ctx context.Context, grossKobo int64, productCode *string) (int64, int64, error) {
-	rules, err := s.loadFeeRules(ctx)
+	rule, ok, err := s.findFeeRule(ctx, models.FeeRulePerformanceDefault)
 	if err != nil {
 		return 0, 0, err
 	}
-	rule, ok := rules[models.FeeRulePerformanceDefault]
 	if productCode != nil {
-		if productSpecific, found := rules["performance_fee_"+*productCode]; found {
-			rule = productSpecific
-			ok = true
+		specific, found, serr := s.findFeeRule(ctx, "performance_fee_"+*productCode)
+		if serr != nil {
+			return 0, 0, serr
+		}
+		if found {
+			rule, ok = specific, true
 		}
 	}
 	if !ok {
@@ -422,6 +432,23 @@ func (s *ledgerService) PerformanceFeeKobo(ctx context.Context, grossKobo int64,
 	}
 	fee := feeFromRule(rule, grossKobo)
 	return fee, grossKobo - fee, nil
+}
+
+func (s *ledgerService) FeeRule(ctx context.Context, code string) (models.FeeRule, bool, error) {
+	return s.findFeeRule(ctx, code)
+}
+
+func (s *ledgerService) OffplanFeeKobo(ctx context.Context, downKobo int64) (int64, error) {
+	rule, ok, err := s.findFeeRule(ctx, models.FeeRuleOffplan)
+	if err != nil {
+		return 0, err
+	}
+	if !ok {
+		// Same rule as withdrawals: charging without a rule is a bug, not a
+		// zero fee.
+		return 0, fmt.Errorf("fee engine: no active off-plan subscription fee rule")
+	}
+	return feeFromRule(rule, downKobo), nil
 }
 
 // ── Trust checks ───────────────────────────────────────────────────────────
