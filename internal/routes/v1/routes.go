@@ -42,6 +42,8 @@ import (
 //	/api/v1/investments/*   - Investment operations (Milestone 5)
 //	/api/v1/notifications/* - Notifications (Milestone 6)
 //	/api/v1/admin/*         - Admin operations (Milestone 7)
+//	/api/v1/developer/*     - Developer portal, scoped to the account's own
+//	                          organisation (Phase 1B)
 //
 // Each route group will be extracted to its own file as it grows.
 func RegisterRoutes(
@@ -50,6 +52,7 @@ func RegisterRoutes(
 	userHandler *handlers.UserHandler,
 	walletHandler *handlers.WalletHandler,
 	propertyHandler *handlers.PropertyHandler,
+	developerHandler *handlers.DeveloperHandler,
 	investmentHandler *handlers.InvestmentHandler,
 	notificationHandler *handlers.NotificationHandler,
 	adminMessagingHandler *handlers.AdminMessagingHandler,
@@ -292,6 +295,31 @@ func RegisterRoutes(
 		admin.POST("/:id/documents", propertyHandler.UploadDocument)
 		admin.DELETE("/:id/documents/:documentId", propertyHandler.DeleteDocument)
 		admin.PATCH("/:id/documents/:documentId/visibility", propertyHandler.ToggleDocumentVisibility)
+	}
+
+	// ───────────────────────────────────────────────────────────────────
+	// DEVELOPER PORTAL ROUTES (Phase 1B, developer role)
+	// ───────────────────────────────────────────────────────────────────
+	// Every route is scoped to the developer organisation owned by the signed-in
+	// account. The owner comes from the token's user id; no route takes a
+	// developer id from the path or body, and a listing owned by someone else
+	// answers 404 rather than 403 so the portal cannot be used to discover other
+	// partners' listings.
+	//
+	// ENDPOINTS:
+	//   GET   /developer/profile                 - This account's organisation
+	//   GET   /developer/properties              - Own listings, every status
+	//   GET   /developer/properties/:id          - Own listing detail
+	//   POST  /developer/properties              - Create a draft listing
+	//   POST  /developer/properties/:id/submit   - Submit a draft for review
+	developer := router.Group("/developer")
+	developer.Use(middleware.Auth(cfg, userRepo), middleware.RequireDeveloper())
+	{
+		developer.GET("/profile", developerHandler.GetProfile)
+		developer.GET("/properties", developerHandler.ListProperties)
+		developer.GET("/properties/:id", developerHandler.GetProperty)
+		developer.POST("/properties", developerHandler.CreateProperty)
+		developer.POST("/properties/:id/submit", developerHandler.SubmitForReview)
 	}
 
 	// ───────────────────────────────────────────────────────────────────

@@ -87,6 +87,12 @@ type PropertyService interface {
 	// PROPERTY LIFECYCLE
 	// ═══════════════════════════════════════════════════════════════════════════
 
+	// CreatePropertyForOwner creates a draft listing and records developerID as
+	// its owner (nil = platform-owned). The admin route and the developer route
+	// share it, so validation, slug allocation and the initial history row cannot
+	// drift apart.
+	CreatePropertyForOwner(ctx context.Context, createdBy uuid.UUID, developerID *uuid.UUID, req dto.CreatePropertyRequest) (*dto.PropertyCreatedResponse, error)
+
 	// PublishProperty transitions property from draft to active status.
 	// Validates publication requirements:
 	//   - Cover image present
@@ -168,8 +174,22 @@ func NewPropertyService(
 // PROPERTY CRUD
 // ═══════════════════════════════════════════════════════════════════════════
 
-// CreateProperty creates a new property in draft status.
+// CreateProperty creates a new property in draft status for the platform.
 func (s *propertyService) CreateProperty(ctx context.Context, adminID uuid.UUID, req dto.CreatePropertyRequest) (*dto.PropertyCreatedResponse, error) {
+	return s.CreatePropertyForOwner(ctx, adminID, nil, req)
+}
+
+// CreatePropertyForOwner creates a draft listing and, when developerID is set,
+// records that developer as its owner.
+//
+// A developer-owned listing cannot set verified/featured/trending: those are
+// platform editorial decisions, not claims the submitter gets to make.
+func (s *propertyService) CreatePropertyForOwner(ctx context.Context, createdBy uuid.UUID, developerID *uuid.UUID, req dto.CreatePropertyRequest) (*dto.PropertyCreatedResponse, error) {
+	if developerID != nil {
+		req.Featured = false
+		req.Verified = false
+		req.Trending = false
+	}
 	// Parse dates
 	launchDate, err := time.Parse("2006-01-02", req.LaunchDate)
 	if err != nil {
@@ -224,7 +244,8 @@ func (s *propertyService) CreateProperty(ctx context.Context, adminID uuid.UUID,
 		Featured:               req.Featured,
 		Verified:               req.Verified,
 		Trending:               req.Trending,
-		CreatedBy:              adminID,
+		CreatedBy:              createdBy,
+		DeveloperID:            developerID,
 		Currency:               "NGN",
 		RaisedAmount:           0,
 		UnitsSold:              0,
@@ -240,7 +261,7 @@ func (s *propertyService) CreateProperty(ctx context.Context, adminID uuid.UUID,
 		return tx.Create(&models.PropertyStatusHistory{
 			PropertyID: property.ID,
 			ToStatus:   "draft",
-			ChangedBy:  &adminID,
+			ChangedBy:  &createdBy,
 			Reason:     statusHistoryString("Property created in draft status"),
 		}).Error
 	})
@@ -249,7 +270,7 @@ func (s *propertyService) CreateProperty(ctx context.Context, adminID uuid.UUID,
 		return nil, errors.ErrInternalServer
 	}
 
-	logger.Info("property created", "property_id", property.ID, "admin_id", adminID)
+	logger.Info("property created", "property_id", property.ID, "created_by", createdBy)
 
 	return &dto.PropertyCreatedResponse{
 		ID:      property.ID,

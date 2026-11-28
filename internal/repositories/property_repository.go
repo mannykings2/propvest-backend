@@ -43,6 +43,11 @@ type PropertyRepository interface {
 	//   - Property is soft-deleted
 	FindPublicByID(ctx context.Context, id uuid.UUID) (*models.Property, error)
 
+	// FindOwnedByID retrieves a property only when developerID owns it.
+	// Returns gorm.ErrRecordNotFound otherwise, so a developer cannot tell
+	// another developer's listing apart from one that does not exist.
+	FindOwnedByID(ctx context.Context, id uuid.UUID, developerID uuid.UUID) (*models.Property, error)
+
 	// FindBySlug retrieves a property by its URL-friendly slug.
 	// Returns gorm.ErrRecordNotFound if not found.
 	FindBySlug(ctx context.Context, slug string) (*models.Property, error)
@@ -140,6 +145,12 @@ type PropertyFilter struct {
 	// Admin flag - if true, includes draft properties
 	// If false, only returns active/funded/completed properties
 	IsAdmin bool
+
+	// DeveloperID scopes the result to one developer's listings. When set it
+	// replaces the public status filter (an owner sees their own listings in
+	// every status, drafts and review states included). It is only ever set from
+	// the authenticated developer, never from a request body.
+	DeveloperID *uuid.UUID
 }
 
 // propertyRepository is the concrete implementation of PropertyRepository.
@@ -189,6 +200,19 @@ func (r *propertyRepository) FindPublicByID(ctx context.Context, id uuid.UUID) (
 	return &property, nil
 }
 
+// FindOwnedByID retrieves a property only when developerID owns it.
+func (r *propertyRepository) FindOwnedByID(ctx context.Context, id uuid.UUID, developerID uuid.UUID) (*models.Property, error) {
+	var property models.Property
+	err := r.WithContext(ctx).
+		Where("id = ?", id).
+		Where("developer_id = ?", developerID).
+		First(&property).Error
+	if err != nil {
+		return nil, err
+	}
+	return &property, nil
+}
+
 // FindBySlug retrieves a property by its slug.
 func (r *propertyRepository) FindBySlug(ctx context.Context, slug string) (*models.Property, error) {
 	var property models.Property
@@ -228,8 +252,13 @@ func (r *propertyRepository) SoftDelete(ctx context.Context, id uuid.UUID, tx *g
 func (r *propertyRepository) List(ctx context.Context, filter PropertyFilter) ([]*models.Property, int64, error) {
 	query := r.WithContext(ctx).Model(&models.Property{})
 
-	// Apply public/admin filter first
-	if !filter.IsAdmin {
+	// Apply public/admin/owner filter first
+	switch {
+	case filter.DeveloperID != nil:
+		// Owner view: their own listings in every status, because drafts and
+		// review states are exactly what the portal manages.
+		query = query.Where("developer_id = ?", *filter.DeveloperID)
+	case !filter.IsAdmin:
 		// Public users only see market-lane properties. The list comes from the
 		// lifecycle table so a review-lane status can never be added here by hand
 		// and leak a submitted listing to investors.

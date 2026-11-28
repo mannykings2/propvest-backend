@@ -1,0 +1,328 @@
+package services
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/glebarez/sqlite"
+	"github.com/google/uuid"
+	"gorm.io/gorm"
+	gormlogger "gorm.io/gorm/logger"
+
+	"github.com/mannykings2/propvest-backend/internal/dto"
+	apperrors "github.com/mannykings2/propvest-backend/internal/errors"
+	"github.com/mannykings2/propvest-backend/internal/models"
+	"github.com/mannykings2/propvest-backend/internal/repositories"
+)
+
+// The developer portal's whole security story is "the owner comes from the
+// token, never from the request". These tests pin the two halves of that:
+//
+//	the repository is always asked about *this account's* organisation,
+//	and another developer's listing reads as not found rather than forbidden
+//	(403 would confirm that the listing exists).
+//
+// The property repository is a fake here, deliberately: what is under test is
+// which developer id the service hands it, and a fake records that exactly.
+// The audit write is not faked — SubmitForReview inserts its history row in a
+// real transaction, so the row is checked in a real (in-memory) database.
+
+// ─── fakes ─────────────────────────────────────────────────────────────────
+
+type fakeDeveloperRepo struct {
+	repositories.DeveloperRepository // unreachable methods stay nil
+	byUser                           map[uuid.UUID]*models.Developer
+}
+
+func (f *fakeDeveloperRepo) FindByUserID(_ context.Context, userID uuid.UUID) (*models.Developer, error) {
+	developer, ok := f.byUser[userID]
+	if !ok {
+		return nil, gorm.ErrRecordNotFound
+	}
+	return developer, nil
+}
+
+type fakePropertyRepo struct {
+	repositories.PropertyRepository
+	properties    map[uuid.UUID]*models.Property
+	lastFilter    repositories.PropertyFilter
+	statusUpdates []string
+}
+
+func (f *fakePropertyRepo) List(_ context.Context, filter repositories.PropertyFilter) ([]*models.Property, int64, error) {
+	f.lastFilter = filter
+	var out []*models.Property
+	for _, property := range f.properties {
+		if filter.DeveloperID != nil {
+			if property.DeveloperID == nil || *property.DeveloperID != *filter.DeveloperID {
+				continue
+			}
+		}
+		out = append(out, property)
+	}
+	return out, int64(len(out)), nil
+}
+
+func (f *fakePropertyRepo) FindOwnedByID(_ context.Context, id uuid.UUID, developerID uuid.UUID) (*models.Property, error) {
+	property, ok := f.properties[id]
+	if !ok || property.DeveloperID == nil || *property.DeveloperID != developerID {
+		return nil, gorm.ErrRecordNotFound
+	}
+	return property, nil
+}
+
+func (f *fakePropertyRepo) UpdateStatus(_ context.Context, id uuid.UUID, expectedFrom, newTo string, _ *gorm.DB) error {
+	property, ok := f.properties[id]
+	if !ok || property.Status != expectedFrom {
+		return gorm.ErrRecordNotFound
+	}
+	property.Status = newTo
+	f.statusUpdates = append(f.statusUpdates, expectedFrom+"→"+newTo)
+	return nil
+}
+
+type fakePropertyService struct {
+	PropertyService // unreachable methods stay nil
+	ownerSeen       *uuid.UUID
+	createCalls     int
+}
+
+func (f *fakePropertyService) GetAdminProperty(_ context.Context, _ uuid.UUID) (*dto.PropertyAdminResponse, error) {
+	return &dto.PropertyAdminResponse{}, nil
+}
+
+func (f *fakePropertyService) CreatePropertyForOwner(_ context.Context, createdBy uuid.UUID, developerID *uuid.UUID, _ dto.CreatePropertyRequest) (*dto.PropertyCreatedResponse, error) {
+	f.createCalls++
+	f.ownerSeen = developerID
+	return &dto.PropertyCreatedResponse{ID: uuid.New(), Status: models.PropertyStatusDraft}, nil
+}
+
+// ─── harness ───────────────────────────────────────────────────────────────
+
+func newDeveloperHarness(t *testing.T) (DeveloperService, *fakeDeveloperRepo, *fakePropertyRepo, *fakePropertyService, *gorm.DB) {
+	t.Helper()
+
+	dsn := "file:" + uuid.NewString() + "?mode=memory&cache=shared"
+	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{
+		Logger: gormlogger.Default.LogMode(gormlogger.Silent),
+	})
+	if err != nil {
+		t.Fatalf("open in-memory db: %v", err)
+	}
+	// Only the audit table is real. Postgres-only model defaults mean the rest of
+	// the schema cannot be created by AutoMigrate here (the repository tests that
+	// need SQL use hand-written DDL, see offplan_pricing_test.go).
+	if err := db.Exec(`CREATE TABLE property_status_history (
+		id TEXT, property_id TEXT, from_status TEXT, to_status TEXT,
+		changed_by TEXT, reason TEXT, created_at DATETIME)`).Error; err != nil {
+		t.Fatalf("create history table: %v", err)
+	}
+
+	developerRepo := &fakeDeveloperRepo{byUser: map[uuid.UUID]*models.Developer{}}
+	propertyRepo := &fakePropertyRepo{properties: map[uuid.UUID]*models.Property{}}
+	propertyService := &fakePropertyService{}
+
+	service := NewDeveloperService(developerRepo, propertyRepo, propertyService, db)
+	return service, developerRepo, propertyRepo, propertyService, db
+}
+
+func seedDeveloper(repo *fakeDeveloperRepo, status string) (*models.Developer, uuid.UUID) {
+	userID := uuid.New()
+	developer := &models.Developer{
+		ID:                 uuid.New(),
+		UserID:             userID,
+		OrganizationName:   "Harness Estates",
+		ContactEmail:       "harness@example.test",
+		Country:            "Nigeria",
+		VerificationStatus: status,
+	}
+	repo.byUser[userID] = developer
+	return developer, userID
+}
+
+func seedProperty(repo *fakePropertyRepo, developerID *uuid.UUID, status string) *models.Property {
+	property := &models.Property{
+		ID:          uuid.New(),
+		Title:       "Harness Court",
+		Slug:        "harness-court-" + uuid.NewString()[:8],
+		Status:      status,
+		DeveloperID: developerID,
+	}
+	repo.properties[property.ID] = property
+	return property
+}
+
+// ─── tests ─────────────────────────────────────────────────────────────────
+
+func TestDeveloperServiceScopesToOwner(t *testing.T) {
+	service, developerRepo, propertyRepo, _, _ := newDeveloperHarness(t)
+	ctx := context.Background()
+
+	developerA, userA := seedDeveloper(developerRepo, models.DeveloperVerificationVerified)
+	developerB, _ := seedDeveloper(developerRepo, models.DeveloperVerificationVerified)
+
+	listingA := seedProperty(propertyRepo, &developerA.ID, models.PropertyStatusDraft)
+	listingB := seedProperty(propertyRepo, &developerB.ID, models.PropertyStatusInReview)
+
+	page, err := service.ListProperties(ctx, userA, dto.PropertyFilterRequest{Page: 1, PageSize: 20})
+	if err != nil {
+		t.Fatalf("list own properties: %v", err)
+	}
+	if propertyRepo.lastFilter.DeveloperID == nil || *propertyRepo.lastFilter.DeveloperID != developerA.ID {
+		t.Fatalf("list was not scoped to the account's organisation, got %v", propertyRepo.lastFilter.DeveloperID)
+	}
+	if len(page.Properties) != 1 {
+		t.Fatalf("developer A should see only their own listing, got %d", len(page.Properties))
+	}
+
+	if _, err := service.GetProperty(ctx, userA, listingB.ID); !errors.Is(err, apperrors.ErrPropertyNotFound) {
+		t.Fatalf("another developer's listing must read as not found, got %v", err)
+	}
+	if _, err := service.SubmitForReview(ctx, userA, listingB.ID, dto.SubmitForReviewRequest{}); !errors.Is(err, apperrors.ErrPropertyNotFound) {
+		t.Fatalf("another developer's listing must not be submittable, got %v", err)
+	}
+
+	if propertyRepo.properties[listingB.ID].Status != models.PropertyStatusInReview {
+		t.Fatal("the attempted submit changed another developer's listing")
+	}
+	if len(propertyRepo.statusUpdates) != 0 {
+		t.Fatalf("no status update should have happened, got %v", propertyRepo.statusUpdates)
+	}
+
+	// A's own draft is still reachable.
+	if _, err := service.GetProperty(ctx, userA, listingA.ID); err != nil {
+		t.Fatalf("owner should read their own listing: %v", err)
+	}
+}
+
+func TestDeveloperServiceSubmitForReview(t *testing.T) {
+	service, developerRepo, propertyRepo, _, db := newDeveloperHarness(t)
+	ctx := context.Background()
+
+	developer, userID := seedDeveloper(developerRepo, models.DeveloperVerificationVerified)
+	draft := seedProperty(propertyRepo, &developer.ID, models.PropertyStatusDraft)
+
+	if _, err := service.SubmitForReview(ctx, userID, draft.ID, dto.SubmitForReviewRequest{
+		Note: "Added the valuation report",
+	}); err != nil {
+		t.Fatalf("submit own draft: %v", err)
+	}
+
+	if got := propertyRepo.properties[draft.ID].Status; got != models.PropertyStatusSubmitted {
+		t.Fatalf("status after submit = %q, want %q", got, models.PropertyStatusSubmitted)
+	}
+	if len(propertyRepo.statusUpdates) != 1 || propertyRepo.statusUpdates[0] != "draft→submitted" {
+		t.Fatalf("expected one draft→submitted move, got %v", propertyRepo.statusUpdates)
+	}
+
+	var history models.PropertyStatusHistory
+	if err := db.Where("property_id = ?", draft.ID).First(&history).Error; err != nil {
+		t.Fatalf("status history missing: %v", err)
+	}
+	if history.FromStatus == nil || *history.FromStatus != models.PropertyStatusDraft {
+		t.Fatalf("history from_status = %v, want draft", history.FromStatus)
+	}
+	if history.ToStatus != models.PropertyStatusSubmitted {
+		t.Fatalf("history to_status = %q", history.ToStatus)
+	}
+	if history.ChangedBy == nil || *history.ChangedBy != userID {
+		t.Fatalf("history changed_by = %v, want the submitting user", history.ChangedBy)
+	}
+	if history.Reason == nil || *history.Reason != "Added the valuation report" {
+		t.Fatalf("the developer's note should become the history reason, got %v", history.Reason)
+	}
+
+	// Submitted only goes to review: a second submit has nothing legal to do.
+	_, err := service.SubmitForReview(ctx, userID, draft.ID, dto.SubmitForReviewRequest{})
+	if err == nil {
+		t.Fatal("submitting a listing that is already submitted should be refused")
+	}
+	var appErr *apperrors.AppError
+	if !errors.As(err, &appErr) || appErr.Code != "conflict" {
+		t.Fatalf("a refused move should be a 409-worthy conflict, got %v", err)
+	}
+	if len(propertyRepo.statusUpdates) != 1 {
+		t.Fatalf("the refused submit still moved the listing: %v", propertyRepo.statusUpdates)
+	}
+}
+
+func TestDeveloperServiceUnverifiedCannotSubmit(t *testing.T) {
+	service, developerRepo, propertyRepo, propertyService, _ := newDeveloperHarness(t)
+	ctx := context.Background()
+
+	developer, userID := seedDeveloper(developerRepo, models.DeveloperVerificationPending)
+	draft := seedProperty(propertyRepo, &developer.ID, models.PropertyStatusDraft)
+
+	if _, err := service.SubmitForReview(ctx, userID, draft.ID, dto.SubmitForReviewRequest{}); !errors.Is(err, apperrors.ErrForbidden) {
+		t.Fatalf("a pending organisation must not submit, got %v", err)
+	}
+	if _, err := service.CreateProperty(ctx, userID, sampleCreateRequest()); !errors.Is(err, apperrors.ErrForbidden) {
+		t.Fatalf("a pending organisation must not create listings, got %v", err)
+	}
+	if propertyService.createCalls != 0 {
+		t.Fatal("the unverified create reached the property service")
+	}
+
+	profile, err := service.GetProfile(ctx, userID)
+	if err != nil {
+		t.Fatalf("profile: %v", err)
+	}
+	if profile.CanSubmitListings {
+		t.Fatal("profile reports can_submit_listings for a pending organisation")
+	}
+	if profile.VerificationStatus != models.DeveloperVerificationPending {
+		t.Fatalf("profile status = %q", profile.VerificationStatus)
+	}
+}
+
+func TestDeveloperServiceCreateUsesOrganisationAsOwner(t *testing.T) {
+	service, developerRepo, _, propertyService, _ := newDeveloperHarness(t)
+	ctx := context.Background()
+
+	developer, userID := seedDeveloper(developerRepo, models.DeveloperVerificationVerified)
+
+	created, err := service.CreateProperty(ctx, userID, sampleCreateRequest())
+	if err != nil {
+		t.Fatalf("create listing: %v", err)
+	}
+	if created.Status != models.PropertyStatusDraft {
+		t.Fatalf("a new listing must start as draft, got %q", created.Status)
+	}
+	if propertyService.ownerSeen == nil {
+		t.Fatal("creation did not pass an owner to the property service")
+	}
+	if *propertyService.ownerSeen != developer.ID {
+		t.Fatalf("owner = %s, want the organisation %s (not the user id %s)",
+			*propertyService.ownerSeen, developer.ID, userID)
+	}
+}
+
+func TestDeveloperServiceUnknownAccountHasNoOrganisation(t *testing.T) {
+	service, _, _, _, _ := newDeveloperHarness(t)
+
+	_, err := service.GetProfile(context.Background(), uuid.New())
+	if !errors.Is(err, apperrors.ErrForbidden) {
+		t.Fatalf("an account without an organisation should be refused, got %v", err)
+	}
+}
+
+func sampleCreateRequest() dto.CreatePropertyRequest {
+	return dto.CreatePropertyRequest{
+		Title:              "Harness Gardens Phase Two",
+		Description:        "A seeded request used to exercise developer listing creation end to end.",
+		PropertyType:       "residential",
+		Address:            "12 Harness Gardens",
+		City:               "Lagos",
+		State:              "Lagos",
+		Country:            "Nigeria",
+		TargetAmount:       100_000_00,
+		MinimumInvestment:  10_000_00,
+		UnitPrice:          1_000_00,
+		TotalUnits:         100,
+		ROIPercent:         12,
+		InvestmentDuration: 12,
+		LaunchDate:         "2027-01-01",
+		MaturityDate:       "2028-01-01",
+	}
+}

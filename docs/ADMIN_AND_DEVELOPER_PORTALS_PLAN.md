@@ -105,6 +105,22 @@ Ordered by value per unit of work:
 
 ## Part 2 — Developer portal
 
+**Backend status (Phase 2 started).** These routes are live, gated by `Auth` + `RequireDeveloper`:
+
+| Route | What it does |
+|---|---|
+| `GET /api/v1/developer/profile` | the organisation owned by the signed-in account, plus `can_submit_listings` |
+| `GET /api/v1/developer/properties` | own listings in **every** status (drafts and review states included) |
+| `GET /api/v1/developer/properties/:id` | own listing detail, with the status history a reviewer's reason lives in |
+| `POST /api/v1/developer/properties` | create a draft owned by the organisation |
+| `POST /api/v1/developer/properties/:id/submit` | draft / changes_requested → submitted, with an optional note |
+
+The owner is resolved from the token's user on every call (`uq_developers_user`), so no route accepts a
+developer id from a path or body; a listing owned by someone else answers **404**, not 403, so the portal
+cannot be used to discover other partners' listings. Creating and submitting require a `verified`
+organisation, and a submitted listing cannot set `verified`/`featured`/`trending` — the service forces
+them off. The portal screens themselves are still demo data; wiring them is Phase 4.
+
 ### 2A. Features already defined in the app (all demo data)
 
 | Screen | What it defines | Reality |
@@ -116,7 +132,7 @@ Ordered by value per unit of work:
 | Property detail | investors, pooled, monthly rent, distributed, target/remaining, SPV, occupancy | sample values |
 | Co-investors tab | "anonymised" subscriber table with names and stakes | sample names — must never be wired to real investor data |
 | Documents tab | per-document status, View/Upload buttons, NDPA compliance note | sample values |
-| Access | `/developer` behind sign-in | **any investor can open it** (no `role === "developer"` check) |
+| Access | `/developer` behind sign-in | frontend gates by role now (Phase 0 `RequireAuth roles`), and the Phase 2 API routes refuse anyone without the `developer` role |
 
 The screens themselves are a good spec: the wizard's required-document list and the
 aggregate-vs-identity split are worth keeping. The sample subscriber table is the one part
@@ -188,7 +204,7 @@ the repository's public queries), so a listing in review cannot appear as an opp
 |---|---|---|---|
 | 0 | Close open doors: role gates in the UI (`/admin`, `/developer`) ✅, remove demo fallbacks from admin money screens ✅, decide ownership of existing listings (open) | S (1–2 days) | — |
 | 1 | Ownership + lifecycle schema: migrations (guarded down), backfill per Phase 0 decision, transition rules, tests — **schema, transition table and tests landed (migration 000039); repository ownership scoping and the developer API are Phase 2** | M–L (1 week) | 0 |
-| 2 | Developer API: profile, dashboard, listings CRUD, submit, documents; ownership-isolation tests (developer A cannot read B) | M–L (1–2 weeks) | 1 |
+| 2 | Developer API: profile, dashboard, listings CRUD, submit, documents; ownership-isolation tests (developer A cannot read B) — **started: `/api/v1/developer/{profile,properties}` live (list/get own listings, create draft, submit for review), owner always from the token, isolation tests in `internal/services/developer_service_test.go`; dashboard aggregate, update, documents and admin owner-assignment remain** | M–L (1–2 weeks) | 1 |
 | 3 | Admin review: verification queue, submission queue, approve / reject / request changes with reasons, notifications | M (3–5 days) | 1 |
 | 4 | Developer portal UI: replace every sample value with API state (loading / empty / forbidden / pending / changes / rejected), real uploads | M–L (1 week) | 2, 3 |
 | 5 | Admin gaps in value order: off-plan project editor → property review filters → fee-code revenue → settings → broadcast history → impersonation | M (1 week) | 3 |

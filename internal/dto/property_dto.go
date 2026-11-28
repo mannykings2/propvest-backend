@@ -98,7 +98,7 @@ type PropertyFilterRequest struct {
 	PropertyType string `form:"property_type" binding:"omitempty,oneof=residential commercial land"`
 	City         string `form:"city" binding:"omitempty,max=100"`
 	State        string `form:"state" binding:"omitempty,max=100"`
-	Status       string `form:"status" binding:"omitempty,oneof=draft active funded completed"` // admin only
+	Status       string `form:"status" binding:"omitempty,oneof=draft submitted in_review changes_requested approved rejected active funded completed"` // admin + owner views
 	
 	// Boolean Filters
 	Featured *bool `form:"featured" binding:"omitempty"`

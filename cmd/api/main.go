@@ -247,6 +247,12 @@ func main() {
 	// Property handler (Milestone 4)
 	propertyHandler := handlers.NewPropertyHandler(propertyService)
 
+	// Developer portal (Phase 1B). The owner is resolved from the token's user on
+	// every call, so no handler ever receives a developer id from a request.
+	developerRepo := repositories.NewDeveloperRepository(database.DB)
+	developerService := services.NewDeveloperService(developerRepo, propertyRepo, propertyService, database.DB)
+	developerHandler := handlers.NewDeveloperHandler(developerService)
+
 	// Investment handler (Milestone 5)
 	investmentHandler := handlers.NewInvestmentHandler(investmentService)
 
@@ -330,7 +336,7 @@ func main() {
 	r.GET("/health/ready", readinessHandler)
 
 	apiV1 := r.Group("/api/v1")
-	v1.RegisterRoutes(apiV1, authHandler, userHandler, walletHandler, propertyHandler, investmentHandler, notificationHandler, adminMessagingHandler, adminDashboardHandler, adminUserHandler, adminFinancialHandler, adminReportsHandler, adminHealthHandler, adminFinanceHandler, adminRiskHandler, offplanHandler, supportHandler, adminSupportHandler, privacyHandler, adminPrivacyHandler, userRepo, cfg, readinessHandler)
+	v1.RegisterRoutes(apiV1, authHandler, userHandler, walletHandler, propertyHandler, developerHandler, investmentHandler, notificationHandler, adminMessagingHandler, adminDashboardHandler, adminUserHandler, adminFinancialHandler, adminReportsHandler, adminHealthHandler, adminFinanceHandler, adminRiskHandler, offplanHandler, supportHandler, adminSupportHandler, privacyHandler, adminPrivacyHandler, userRepo, cfg, readinessHandler)
 
 	// 9. START THE API PROCESS'S REALTIME CONSUMER.
 	// The worker (and webhook path) publish "realtime notification" messages to
