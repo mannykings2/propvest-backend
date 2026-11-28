@@ -23,9 +23,12 @@ type DeveloperProfileResponse struct {
 	Country            string     `json:"country"`
 	VerificationStatus string     `json:"verification_status"`
 	VerifiedAt         *time.Time `json:"verified_at,omitempty"`
-	Notes              *string    `json:"notes,omitempty"`
-	CanSubmitListings  bool       `json:"can_submit_listings"`
-	CreatedAt          time.Time  `json:"created_at"`
+	// The reviewer's Notes are deliberately absent here: they are internal
+	// commentary (why an organisation was suspended, what evidence is missing)
+	// and they belong to the admin DTO. A listing's review reason reaches the
+	// developer through that listing's status history instead.
+	CanSubmitListings bool      `json:"can_submit_listings"`
+	CreatedAt         time.Time `json:"created_at"`
 }
 
 // ToDeveloperProfileResponse maps a developer organisation to the portal DTO.
@@ -42,7 +45,6 @@ func ToDeveloperProfileResponse(d *models.Developer) *DeveloperProfileResponse {
 		Country:            d.Country,
 		VerificationStatus: d.VerificationStatus,
 		VerifiedAt:         d.VerifiedAt,
-		Notes:              d.Notes,
 		CanSubmitListings:  d.CanSubmitListings(),
 		CreatedAt:          d.CreatedAt,
 	}

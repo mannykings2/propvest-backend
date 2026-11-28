@@ -117,16 +117,7 @@ func (s *developerService) ListProperties(ctx context.Context, userID uuid.UUID,
 		return nil, err
 	}
 
-	page, pageSize := req.Page, req.PageSize
-	if page < 1 {
-		page = 1
-	}
-	if pageSize < 1 {
-		pageSize = 20
-	}
-	if pageSize > 100 {
-		pageSize = 100
-	}
+	page, pageSize := normalisePagination(req.Page, req.PageSize)
 
 	filter := repositories.PropertyFilter{
 		Search:       req.Search,

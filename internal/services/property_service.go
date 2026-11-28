@@ -531,13 +531,7 @@ func (s *propertyService) ListProperties(ctx context.Context, filterReq dto.Prop
 		IsAdmin:       isAdmin,
 	}
 
-	// Default page and page size
-	if filter.Page < 1 {
-		filter.Page = 1
-	}
-	if filter.PageSize < 1 {
-		filter.PageSize = 20
-	}
+	filter.Page, filter.PageSize = normalisePagination(filter.Page, filter.PageSize)
 
 	// Query properties
 	properties, total, err := s.propertyRepo.List(ctx, filter)

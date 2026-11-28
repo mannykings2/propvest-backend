@@ -28,6 +28,18 @@ type DeveloperRepository interface {
 
 	// Update saves changes to an existing organisation.
 	Update(ctx context.Context, developer *models.Developer, tx *gorm.DB) error
+
+	// List is the admin verification queue: organisations filtered by
+	// verification status and searchable by name or contact email.
+	List(ctx context.Context, filter DeveloperFilter) ([]*models.Developer, int64, error)
+}
+
+// DeveloperFilter filters the developer list.
+type DeveloperFilter struct {
+	Status   string // pending, verified, suspended, rejected; empty = all
+	Search   string // organisation name or contact email
+	Page     int
+	PageSize int
 }
 
 // developerRepository is the concrete implementation of DeveloperRepository.
@@ -68,6 +80,46 @@ func (r *developerRepository) FindByUserID(ctx context.Context, userID uuid.UUID
 // Update saves changes to an existing organisation.
 func (r *developerRepository) Update(ctx context.Context, developer *models.Developer, tx *gorm.DB) error {
 	return r.dbFor(ctx, tx).Save(developer).Error
+}
+
+// List is the admin verification queue.
+func (r *developerRepository) List(ctx context.Context, filter DeveloperFilter) ([]*models.Developer, int64, error) {
+	query := r.WithContext(ctx).Model(&models.Developer{})
+
+	if filter.Status != "" {
+		query = query.Where("verification_status = ?", filter.Status)
+	}
+	if filter.Search != "" {
+		pattern := "%" + filter.Search + "%"
+		query = query.Where("organization_name ILIKE ? OR contact_email ILIKE ?", pattern, pattern)
+	}
+
+	var total int64
+	if err := query.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+
+	page, pageSize := filter.Page, filter.PageSize
+	if page < 1 {
+		page = 1
+	}
+	if pageSize < 1 {
+		pageSize = 20
+	}
+	if pageSize > 100 {
+		pageSize = 100
+	}
+
+	var developers []*models.Developer
+	err := query.
+		Order("created_at DESC").
+		Limit(pageSize).
+		Offset((page - 1) * pageSize).
+		Find(&developers).Error
+	if err != nil {
+		return nil, 0, err
+	}
+	return developers, total, nil
 }
 
 // dbFor joins the request context to either the caller's transaction or the base

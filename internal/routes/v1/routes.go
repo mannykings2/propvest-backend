@@ -53,6 +53,7 @@ func RegisterRoutes(
 	walletHandler *handlers.WalletHandler,
 	propertyHandler *handlers.PropertyHandler,
 	developerHandler *handlers.DeveloperHandler,
+	adminReviewHandler *handlers.AdminReviewHandler,
 	investmentHandler *handlers.InvestmentHandler,
 	notificationHandler *handlers.NotificationHandler,
 	adminMessagingHandler *handlers.AdminMessagingHandler,
@@ -286,6 +287,11 @@ func RegisterRoutes(
 		// Property lifecycle
 		admin.POST("/:id/publish", propertyHandler.PublishProperty)
 
+		// Review queue (Phase 3): decide a submitted listing, and set who owns it.
+		// The queue's read side is GET /admin/properties?status=submitted above.
+		admin.POST("/:id/review", adminReviewHandler.ReviewListing)
+		admin.PATCH("/:id/owner", adminReviewHandler.AssignOwner)
+
 		// Image management
 		admin.POST("/:id/images", propertyHandler.UploadImage)
 		admin.DELETE("/:id/images/:imageId", propertyHandler.DeleteImage)
@@ -320,6 +326,23 @@ func RegisterRoutes(
 		developer.GET("/properties/:id", developerHandler.GetProperty)
 		developer.POST("/properties", developerHandler.CreateProperty)
 		developer.POST("/properties/:id/submit", developerHandler.SubmitForReview)
+	}
+
+	// ───────────────────────────────────────────────────────────────────
+	// ADMIN: DEVELOPER VERIFICATION (Phase 3)
+	// ───────────────────────────────────────────────────────────────────
+	// The queue of organisations waiting to be checked, and the decision that
+	// lets them create and submit listings at all.
+	//
+	//   GET   /admin/developers                    - list, filtered by status
+	//   GET   /admin/developers/:id                - one organisation
+	//   POST  /admin/developers/:id/verification   - verified | suspended | rejected
+	adminDevelopers := router.Group("/admin/developers")
+	adminDevelopers.Use(middleware.Auth(cfg, userRepo), middleware.RequireRole("admin"))
+	{
+		adminDevelopers.GET("", adminReviewHandler.ListDevelopers)
+		adminDevelopers.GET("/:id", adminReviewHandler.GetDeveloper)
+		adminDevelopers.POST("/:id/verification", adminReviewHandler.SetDeveloperVerification)
 	}
 
 	// ───────────────────────────────────────────────────────────────────

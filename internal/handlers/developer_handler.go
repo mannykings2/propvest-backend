@@ -8,7 +8,6 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/mannykings2/propvest-backend/internal/dto"
-	apperrors "github.com/mannykings2/propvest-backend/internal/errors"
 	"github.com/mannykings2/propvest-backend/internal/response"
 	"github.com/mannykings2/propvest-backend/internal/services"
 )
@@ -175,33 +174,5 @@ func (h *DeveloperHandler) SubmitForReview(c *gin.Context) {
 
 // handleError maps developer service errors to HTTP status codes.
 func (h *DeveloperHandler) handleError(c *gin.Context, err error) {
-	switch {
-	case errors.Is(err, apperrors.ErrPropertyNotFound):
-		response.Error(c, http.StatusNotFound, "Property not found")
-	case errors.Is(err, apperrors.ErrValidationFailed):
-		response.Error(c, http.StatusUnprocessableEntity, err.Error())
-	case errors.Is(err, apperrors.ErrUnauthorized):
-		response.Error(c, http.StatusUnauthorized, "Unauthorized")
-	case errors.Is(err, apperrors.ErrForbidden):
-		response.Error(c, http.StatusForbidden, err.Error())
-	default:
-		if appErr, ok := err.(*apperrors.AppError); ok {
-			switch appErr.Code {
-			case "validation_error":
-				response.Error(c, http.StatusUnprocessableEntity, appErr.Message)
-			case "business_logic_error":
-				response.Error(c, http.StatusUnprocessableEntity, appErr.Message)
-			case "conflict":
-				response.Error(c, http.StatusConflict, appErr.Message)
-			case "not_found":
-				response.Error(c, http.StatusNotFound, appErr.Message)
-			case "forbidden":
-				response.Error(c, http.StatusForbidden, appErr.Message)
-			default:
-				response.Error(c, http.StatusInternalServerError, "Internal server error")
-			}
-			return
-		}
-		response.Error(c, http.StatusInternalServerError, "Internal server error")
-	}
+	respondServiceError(c, err)
 }
