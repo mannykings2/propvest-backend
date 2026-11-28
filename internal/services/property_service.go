@@ -555,9 +555,24 @@ func (s *propertyService) PublishProperty(ctx context.Context, adminID uuid.UUID
 		return nil, errors.ErrInternalServer
 	}
 
-	// Check current status
-	if property.Status != "draft" {
-		return nil, errors.NewAppError("only draft properties can be published", "business_logic_error")
+	// Publication is the last move of the review lane for a developer-owned
+	// listing, which must be approved first. A platform-owned draft keeps the
+	// draft → active shortcut the admin console already relies on, and an
+	// approved listing (either lane) publishes directly.
+	fromStatus := property.Status
+	switch {
+	case fromStatus == models.PropertyStatusApproved:
+		// reviewed and approved
+	case fromStatus == models.PropertyStatusDraft && property.CanPublishWithoutReview():
+		// platform-owned draft
+	default:
+		return nil, errors.NewAppError(
+			"only approved listings, or draft listings owned by the platform, can be published",
+			"business_logic_error",
+		)
+	}
+	if err := property.ValidateMove(models.PropertyStatusActive); err != nil {
+		return nil, errors.NewAppError(err.Error(), "business_logic_error")
 	}
 
 	// Validate publication requirements
@@ -569,7 +584,7 @@ func (s *propertyService) PublishProperty(ctx context.Context, adminID uuid.UUID
 	var publishedAt time.Time
 	err = s.db.Transaction(func(tx *gorm.DB) error {
 		// Update status
-		if err := s.propertyRepo.UpdateStatus(ctx, propertyID, "draft", "active", tx); err != nil {
+		if err := s.propertyRepo.UpdateStatus(ctx, propertyID, fromStatus, "active", tx); err != nil {
 			return err
 		}
 
@@ -579,7 +594,7 @@ func (s *propertyService) PublishProperty(ctx context.Context, adminID uuid.UUID
 		// and outbox event. A failed audit insert rolls back the publish.
 		if err := tx.Create(&models.PropertyStatusHistory{
 			PropertyID: propertyID,
-			FromStatus: statusHistoryString("draft"),
+			FromStatus: statusHistoryString(fromStatus),
 			ToStatus:   "active",
 			ChangedBy:  &adminID,
 			Reason:     statusHistoryString("Admin published property"),

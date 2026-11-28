@@ -154,10 +154,11 @@ type Property struct {
 	// STATUS & FLAGS
 	// ═══════════════════════════════════════════════════════════════════════════
 
-	// Status represents the property lifecycle state
-	// Allowed values: draft, active, funded, completed
-	// Enforced by database CHECK constraint
-	// Only active/funded/completed properties are visible to public
+	// Status represents the property lifecycle state.
+	// Review lane: draft, submitted, in_review, changes_requested, approved, rejected
+	// Market lane: active, funded, completed
+	// The allowed moves live in models.ValidatePropertyTransition and are mirrored
+	// by the database CHECK constraint; only market-lane statuses are public.
 	Status string `gorm:"size:20;not null;default:'draft'" json:"status"`
 
 	// Featured properties appear prominently in listings
@@ -188,6 +189,16 @@ type Property struct {
 	// ExpectedCompletionDate is when the investment period ends
 	// Used to estimate when returns will be distributed
 	ExpectedCompletionDate *time.Time `json:"expected_completion_date,omitempty"`
+
+	// ═══════════════════════════════════════════════════════════════════════════
+	// OWNERSHIP (developer portal)
+	// ═══════════════════════════════════════════════════════════════════════════
+
+	// DeveloperID is the property company that owns this listing.
+	// NULL means platform-owned — every listing created before developer
+	// ownership existed. Assigning an owner is an audited admin action, never
+	// something a request body supplies.
+	DeveloperID *uuid.UUID `gorm:"type:uuid" json:"developer_id,omitempty"`
 
 	// ═══════════════════════════════════════════════════════════════════════════
 	// AUDIT FIELDS

@@ -181,7 +181,7 @@ func (r *propertyRepository) FindPublicByID(ctx context.Context, id uuid.UUID) (
 	var property models.Property
 	err := r.WithContext(ctx).
 		Where("id = ?", id).
-		Where("status IN ?", []string{"active", "funded", "completed"}).
+		Where("status IN ?", models.PublicPropertyStatuses()).
 		First(&property).Error
 	if err != nil {
 		return nil, err
@@ -230,8 +230,10 @@ func (r *propertyRepository) List(ctx context.Context, filter PropertyFilter) ([
 
 	// Apply public/admin filter first
 	if !filter.IsAdmin {
-		// Public users only see active/funded/completed properties
-		query = query.Where("status IN ?", []string{"active", "funded", "completed"})
+		// Public users only see market-lane properties. The list comes from the
+		// lifecycle table so a review-lane status can never be added here by hand
+		// and leak a submitted listing to investors.
+		query = query.Where("status IN ?", models.PublicPropertyStatuses())
 	}
 
 	// Search across multiple fields
