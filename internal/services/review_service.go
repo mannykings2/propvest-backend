@@ -58,6 +58,7 @@ type reviewService struct {
 	developerRepo   repositories.DeveloperRepository
 	propertyRepo    repositories.PropertyRepository
 	propertyService PropertyService
+	notifier        NotificationService
 	auditService    AuditService
 	db              *gorm.DB
 }
@@ -67,6 +68,7 @@ func NewReviewService(
 	developerRepo repositories.DeveloperRepository,
 	propertyRepo repositories.PropertyRepository,
 	propertyService PropertyService,
+	notifier NotificationService,
 	auditService AuditService,
 	db *gorm.DB,
 ) ReviewService {
@@ -74,6 +76,7 @@ func NewReviewService(
 		developerRepo:   developerRepo,
 		propertyRepo:    propertyRepo,
 		propertyService: propertyService,
+		notifier:        notifier,
 		auditService:    auditService,
 		db:              db,
 	}
@@ -167,6 +170,9 @@ func (s *reviewService) SetDeveloperVerification(ctx context.Context, adminID uu
 		return nil, errors.ErrInternalServer
 	}
 
+	// After the commit: a rolled-back decision must not notify anyone.
+	s.notifyVerificationResult(ctx, developer, previous, req.Decision, notes)
+
 	logger.Info("developer verification changed",
 		"developer_id", developerID, "from", previous, "to", req.Decision, "admin_id", adminID)
 	return dto.ToDeveloperAdminResponse(developer), nil
@@ -247,6 +253,9 @@ func (s *reviewService) ReviewListing(ctx context.Context, adminID uuid.UUID, pr
 		return nil, errors.ErrInternalServer
 	}
 
+	// After the commit, and only for a listing somebody owns.
+	s.notifyReviewDecision(ctx, property, req.Decision, reason)
+
 	logger.Info("listing reviewed",
 		"property_id", propertyID, "decision", req.Decision, "status", target, "admin_id", adminID)
 	return s.propertyService.GetAdminProperty(ctx, propertyID)
@@ -318,6 +327,79 @@ func (s *reviewService) AssignOwner(ctx context.Context, adminID uuid.UUID, prop
 	logger.Info("listing owner assigned",
 		"property_id", propertyID, "developer_id", ownerValue(developerID), "admin_id", adminID)
 	return s.propertyService.GetAdminProperty(ctx, propertyID)
+}
+
+// notifyVerificationResult tells the partner what was decided and why.
+//
+// The reviewer's note travels in the body: for a suspension or rejection it is
+// the only explanation the developer gets, and a decision without one is the
+// kind of silence that turns into a support ticket.
+func (s *reviewService) notifyVerificationResult(ctx context.Context, developer *models.Developer, previous, decision, notes string) {
+	if s.notifier == nil {
+		return
+	}
+
+	var title, body string
+	switch decision {
+	case models.DeveloperVerificationVerified:
+		title = "Your organisation is verified"
+		body = fmt.Sprintf("%s can now create and submit listings on PropVest.", developer.OrganizationName)
+	case models.DeveloperVerificationSuspended:
+		title = "Your organisation has been suspended"
+		body = fmt.Sprintf("%s cannot create or submit listings until the suspension is lifted.", developer.OrganizationName)
+	case models.DeveloperVerificationRejected:
+		title = "Your verification was not approved"
+		body = fmt.Sprintf("PropVest could not verify %s, so this account cannot list properties.", developer.OrganizationName)
+	default:
+		return
+	}
+	if notes != "" {
+		body += " Reviewer note: " + notes
+	}
+
+	s.notifier.Notify(ctx, developer.UserID, models.NotificationDeveloperVerification, title, body, map[string]any{
+		"developer_id": developer.ID.String(),
+		"decision":     decision,
+		"previous":     previous,
+	})
+}
+
+// notifyReviewDecision tells the owner what the reviewer decided, with the
+// reason attached — the in-app copy is the fastest read of the feedback, and
+// the listing's status history remains the permanent record.
+func (s *reviewService) notifyReviewDecision(ctx context.Context, property *models.Property, decision, reason string) {
+	if s.notifier == nil || property.DeveloperID == nil {
+		// Platform-owned listing: nobody to notify.
+		return
+	}
+
+	developer, err := s.developerRepo.FindByID(ctx, *property.DeveloperID)
+	if err != nil {
+		// The decision is already committed; a missing owner row must not turn a
+		// successful review into a failed request.
+		logger.Error("could not notify developer of review decision",
+			"error", err, "property_id", property.ID, "developer_id", *property.DeveloperID)
+		return
+	}
+
+	var nType, title string
+	switch decision {
+	case "approve":
+		nType, title = models.NotificationPropertyApproved, "Listing approved: "+property.Title
+	case "request_changes":
+		nType, title = models.NotificationPropertyUpdate, "Changes requested: "+property.Title
+	case "reject":
+		nType, title = models.NotificationPropertyRejected, "Listing rejected: "+property.Title
+	default:
+		return
+	}
+
+	s.notifier.Notify(ctx, developer.UserID, nType, title, reason, map[string]any{
+		"property_id":  property.ID.String(),
+		"developer_id": developer.ID.String(),
+		"decision":     decision,
+		"status":       property.Status,
+	})
 }
 
 // move applies one lifecycle step and records it. It keeps the in-memory

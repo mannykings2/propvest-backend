@@ -255,7 +255,7 @@ func main() {
 
 	// Admin review queue (Phase 3): verification, listing decisions, ownership.
 	// Every write records an audit row in the same transaction as the change.
-	reviewService := services.NewReviewService(developerRepo, propertyRepo, propertyService, auditService, database.DB)
+	reviewService := services.NewReviewService(developerRepo, propertyRepo, propertyService, notificationService, auditService, database.DB)
 	adminReviewHandler := handlers.NewAdminReviewHandler(reviewService)
 
 	// Investment handler (Milestone 5)

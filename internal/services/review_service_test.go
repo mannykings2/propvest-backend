@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/glebarez/sqlite"
@@ -87,9 +88,26 @@ func (reviewPropertyService) GetAdminProperty(_ context.Context, _ uuid.UUID) (*
 	return &dto.PropertyAdminResponse{}, nil
 }
 
+type notificationCall struct {
+	userID   uuid.UUID
+	nType    string
+	title    string
+	body     string
+	metadata map[string]any
+}
+
+type recordingNotifier struct {
+	NotificationService
+	calls []notificationCall
+}
+
+func (n *recordingNotifier) Notify(_ context.Context, userID uuid.UUID, nType, title, body string, metadata map[string]any) {
+	n.calls = append(n.calls, notificationCall{userID: userID, nType: nType, title: title, body: body, metadata: metadata})
+}
+
 // ─── harness ───────────────────────────────────────────────────────────────
 
-func newReviewHarness(t *testing.T) (ReviewService, *reviewDeveloperRepo, *reviewPropertyRepo, *recordingAudit, *gorm.DB) {
+func newReviewHarness(t *testing.T) (ReviewService, *reviewDeveloperRepo, *reviewPropertyRepo, *recordingAudit, *recordingNotifier, *gorm.DB) {
 	t.Helper()
 
 	dsn := "file:" + uuid.NewString() + "?mode=memory&cache=shared"
@@ -108,9 +126,10 @@ func newReviewHarness(t *testing.T) (ReviewService, *reviewDeveloperRepo, *revie
 	developerRepo := &reviewDeveloperRepo{byID: map[uuid.UUID]*models.Developer{}}
 	propertyRepo := &reviewPropertyRepo{byID: map[uuid.UUID]*models.Property{}}
 	audit := &recordingAudit{}
+	notifier := &recordingNotifier{}
 
-	service := NewReviewService(developerRepo, propertyRepo, reviewPropertyService{}, audit, db)
-	return service, developerRepo, propertyRepo, audit, db
+	service := NewReviewService(developerRepo, propertyRepo, reviewPropertyService{}, notifier, audit, db)
+	return service, developerRepo, propertyRepo, audit, notifier, db
 }
 
 func verifiedDeveloper(repo *reviewDeveloperRepo, status string) *models.Developer {
@@ -141,7 +160,7 @@ func reviewableProperty(repo *reviewPropertyRepo, owner *uuid.UUID, status strin
 // ─── tests ─────────────────────────────────────────────────────────────────
 
 func TestReviewServiceApprovePassesThroughInReview(t *testing.T) {
-	service, developerRepo, propertyRepo, audit, db := newReviewHarness(t)
+	service, developerRepo, propertyRepo, audit, notifier, db := newReviewHarness(t)
 	ctx := context.Background()
 
 	developer := verifiedDeveloper(developerRepo, models.DeveloperVerificationVerified)
@@ -191,6 +210,42 @@ func TestReviewServiceApprovePassesThroughInReview(t *testing.T) {
 	if audit.events[0].Reason != "Title documents and valuation match the submitted figures" {
 		t.Fatalf("audit reason = %q", audit.events[0].Reason)
 	}
+
+	// The owner hears about the decision, with the reason attached.
+	if len(notifier.calls) != 1 {
+		t.Fatalf("notifications = %d, want 1 for the owning developer", len(notifier.calls))
+	}
+	call := notifier.calls[0]
+	if call.nType != models.NotificationPropertyApproved {
+		t.Fatalf("notification type = %q", call.nType)
+	}
+	if call.userID != developer.UserID {
+		t.Fatalf("notification went to %s, want the developer's account %s", call.userID, developer.UserID)
+	}
+	if call.body != "Title documents and valuation match the submitted figures" {
+		t.Fatalf("notification body should carry the reason, got %q", call.body)
+	}
+	if call.metadata["property_id"] != property.ID.String() {
+		t.Fatalf("notification metadata = %v", call.metadata)
+	}
+}
+
+// A platform-owned listing has no developer to tell, and saying so must not be
+// an error (the decision already committed).
+func TestReviewServiceDoesNotNotifyForPlatformOwnedListing(t *testing.T) {
+	service, _, propertyRepo, _, notifier, _ := newReviewHarness(t)
+	ctx := context.Background()
+
+	property := reviewableProperty(propertyRepo, nil, models.PropertyStatusSubmitted)
+	if _, err := service.ReviewListing(ctx, uuid.New(), property.ID, dto.ReviewDecisionRequest{
+		Decision: "approve",
+		Reason:   "Platform-owned listing, reviewed in house",
+	}); err != nil {
+		t.Fatalf("approve: %v", err)
+	}
+	if len(notifier.calls) != 0 {
+		t.Fatalf("platform-owned listing notified %d developers, want 0", len(notifier.calls))
+	}
 }
 
 func TestReviewServiceRequestChangesAndReject(t *testing.T) {
@@ -202,7 +257,7 @@ func TestReviewServiceRequestChangesAndReject(t *testing.T) {
 		{"reject", models.PropertyStatusRejected},
 	} {
 		t.Run(tc.decision, func(t *testing.T) {
-			service, developerRepo, propertyRepo, _, _ := newReviewHarness(t)
+			service, developerRepo, propertyRepo, _, _, _ := newReviewHarness(t)
 			ctx := context.Background()
 
 			developer := verifiedDeveloper(developerRepo, models.DeveloperVerificationVerified)
@@ -222,7 +277,7 @@ func TestReviewServiceRequestChangesAndReject(t *testing.T) {
 }
 
 func TestReviewServiceRefusesDecisionOutsideReviewLane(t *testing.T) {
-	service, developerRepo, propertyRepo, audit, _ := newReviewHarness(t)
+	service, developerRepo, propertyRepo, audit, _, _ := newReviewHarness(t)
 	ctx := context.Background()
 
 	developer := verifiedDeveloper(developerRepo, models.DeveloperVerificationVerified)
@@ -252,7 +307,7 @@ func TestReviewServiceRefusesDecisionOutsideReviewLane(t *testing.T) {
 }
 
 func TestReviewServiceVerification(t *testing.T) {
-	service, developerRepo, _, audit, _ := newReviewHarness(t)
+	service, developerRepo, _, audit, notifier, _ := newReviewHarness(t)
 	ctx := context.Background()
 	adminID := uuid.New()
 
@@ -281,6 +336,24 @@ func TestReviewServiceVerification(t *testing.T) {
 		t.Fatalf("audit events = %+v", audit.events)
 	}
 
+	// The partner is told, and the reviewer's note is the explanation.
+	if len(notifier.calls) != 1 {
+		t.Fatalf("notifications = %d, want 1", len(notifier.calls))
+	}
+	verified := notifier.calls[0]
+	if verified.nType != models.NotificationDeveloperVerification {
+		t.Fatalf("notification type = %q", verified.nType)
+	}
+	if verified.userID != pending.UserID {
+		t.Fatalf("notification went to %s, want the organisation's account %s", verified.userID, pending.UserID)
+	}
+	if verified.metadata["decision"] != models.DeveloperVerificationVerified {
+		t.Fatalf("notification metadata = %v", verified.metadata)
+	}
+	if !strings.Contains(verified.body, "CAC certificate and utility bill checked") {
+		t.Fatalf("the reviewer's note should reach the partner, got %q", verified.body)
+	}
+
 	// Suspension withdraws the ability without erasing the fact it was verified.
 	suspended, err := service.SetDeveloperVerification(ctx, adminID, pending.ID, dto.DeveloperVerificationRequest{
 		Decision: models.DeveloperVerificationSuspended,
@@ -295,6 +368,9 @@ func TestReviewServiceVerification(t *testing.T) {
 	if suspended.VerifiedAt == nil {
 		t.Fatal("suspension should not erase the verification history")
 	}
+	if len(notifier.calls) != 2 || notifier.calls[1].metadata["decision"] != models.DeveloperVerificationSuspended {
+		t.Fatalf("suspension should notify the partner, got %+v", notifier.calls)
+	}
 
 	if _, err := service.SetDeveloperVerification(ctx, adminID, pending.ID, dto.DeveloperVerificationRequest{
 		Decision: "approved", // not one of the four states
@@ -304,7 +380,7 @@ func TestReviewServiceVerification(t *testing.T) {
 }
 
 func TestReviewServiceAssignOwner(t *testing.T) {
-	service, developerRepo, propertyRepo, audit, _ := newReviewHarness(t)
+	service, developerRepo, propertyRepo, audit, _, _ := newReviewHarness(t)
 	ctx := context.Background()
 
 	developer := verifiedDeveloper(developerRepo, models.DeveloperVerificationVerified)

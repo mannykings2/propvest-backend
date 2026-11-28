@@ -48,6 +48,11 @@ func (n *Notification) MarkAsRead() {
 	n.ReadAt = &now
 }
 
+// NotificationDeveloperVerification is a decision on a developer
+// organisation's own verification (approved, suspended, rejected). Kept in its
+// own declaration so adding it did not realign the whole block above.
+const NotificationDeveloperVerification = "developer_verification"
+
 // Common notification type labels.
 const (
 	NotificationDepositSuccess     = "deposit_success"
