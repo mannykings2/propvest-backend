@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -42,6 +43,14 @@ type DeveloperService interface {
 	// review queue. Requires a verified organisation and a move the lifecycle
 	// table allows.
 	SubmitForReview(ctx context.Context, userID uuid.UUID, propertyID uuid.UUID, req dto.SubmitForReviewRequest) (*dto.PropertyAdminResponse, error)
+
+	// UpdateProperty corrects a listing the developer owns while it is still
+	// theirs to change: a draft, or one a reviewer sent back for changes.
+	UpdateProperty(ctx context.Context, userID uuid.UUID, propertyID uuid.UUID, req dto.DeveloperUpdatePropertyRequest) (*dto.PropertyAdminResponse, error)
+
+	// WithdrawProperty takes a listing out of the review queue by returning it to
+	// draft, so it can be corrected without waiting for a reviewer to decide.
+	WithdrawProperty(ctx context.Context, userID uuid.UUID, propertyID uuid.UUID) (*dto.PropertyAdminResponse, error)
 }
 
 // developerService is the concrete implementation.
@@ -108,6 +117,21 @@ func (s *developerService) submitter(ctx context.Context, userID uuid.UUID) (*mo
 	return developer, nil
 }
 
+// ownedProperty loads a listing only when this organisation owns it. A missing
+// listing and another partner's listing answer the same way, so the portal
+// cannot be used to discover what does not belong to the caller.
+func (s *developerService) ownedProperty(ctx context.Context, propertyID, developerID uuid.UUID) (*models.Property, error) {
+	property, err := s.propertyRepo.FindOwnedByID(ctx, propertyID, developerID)
+	if err != nil {
+		if repositories.IsErrRecordNotFound(err) {
+			return nil, errors.ErrPropertyNotFound
+		}
+		logger.Error("failed to load developer property", "error", err, "property_id", propertyID)
+		return nil, errors.ErrInternalServer
+	}
+	return property, nil
+}
+
 // GetProfile returns the organisation owned by this account.
 func (s *developerService) GetProfile(ctx context.Context, userID uuid.UUID) (*dto.DeveloperProfileResponse, error) {
 	developer, err := s.organisation(ctx, userID)
@@ -166,12 +190,8 @@ func (s *developerService) GetProperty(ctx context.Context, userID uuid.UUID, pr
 		return nil, err
 	}
 
-	if _, err := s.propertyRepo.FindOwnedByID(ctx, propertyID, developer.ID); err != nil {
-		if repositories.IsErrRecordNotFound(err) {
-			return nil, errors.ErrPropertyNotFound
-		}
-		logger.Error("failed to load developer property", "error", err, "property_id", propertyID)
-		return nil, errors.ErrInternalServer
+	if _, err := s.ownedProperty(ctx, propertyID, developer.ID); err != nil {
+		return nil, err
 	}
 
 	// The full detail view (images, documents, status history) is correct for the
@@ -202,13 +222,9 @@ func (s *developerService) SubmitForReview(ctx context.Context, userID uuid.UUID
 		return nil, err
 	}
 
-	property, err := s.propertyRepo.FindOwnedByID(ctx, propertyID, developer.ID)
+	property, err := s.ownedProperty(ctx, propertyID, developer.ID)
 	if err != nil {
-		if repositories.IsErrRecordNotFound(err) {
-			return nil, errors.ErrPropertyNotFound
-		}
-		logger.Error("failed to load property for submission", "error", err, "property_id", propertyID)
-		return nil, errors.ErrInternalServer
+		return nil, err
 	}
 
 	// Draft and changes_requested may submit; anything else is refused here
@@ -289,4 +305,148 @@ func (s *developerService) notifyReviewQueue(ctx context.Context, property *mode
 		s.notifier.Notify(ctx, adminID, models.NotificationPropertySubmitted,
 			"Listing submitted for review: "+property.Title, body, metadata)
 	}
+}
+
+// UpdateProperty corrects a listing the developer owns.
+//
+// Editing deliberately does not require a verified organisation: fixing a
+// listing a reviewer sent back is harmless, and resubmitting it is where
+// verification is enforced. It does require the listing to still be the
+// developer's to change.
+func (s *developerService) UpdateProperty(ctx context.Context, userID uuid.UUID, propertyID uuid.UUID, req dto.DeveloperUpdatePropertyRequest) (*dto.PropertyAdminResponse, error) {
+	developer, err := s.organisation(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+
+	property, err := s.ownedProperty(ctx, propertyID, developer.ID)
+	if err != nil {
+		return nil, err
+	}
+
+	// A submitted or reviewing listing is frozen: the reviewer has to decide on
+	// the version that was sent. Sent back or still a draft, it is theirs again.
+	if !property.CanEditDetails() {
+		return nil, errors.NewAppError(
+			"a listing can only be edited while it is a draft or was returned for changes (status: "+property.Status+")",
+			"conflict",
+		)
+	}
+
+	update := req.ToUpdatePropertyRequest()
+	if err := validateListingEdit(property, update); err != nil {
+		return nil, err
+	}
+
+	result, err := s.propertyService.UpdateProperty(ctx, userID, propertyID, *update)
+	if err != nil {
+		return nil, err
+	}
+
+	logger.Info("developer property updated", "property_id", propertyID, "developer_id", developer.ID)
+	return result, nil
+}
+
+// WithdrawProperty returns a queued (or changes-requested) listing to draft.
+//
+// The lifecycle table is the only judge of whether a move is a withdrawal —
+// draft is reachable from submitted, changes_requested and rejected, and from
+// nothing else — so the portal cannot invent a way out of an approved listing.
+func (s *developerService) WithdrawProperty(ctx context.Context, userID uuid.UUID, propertyID uuid.UUID) (*dto.PropertyAdminResponse, error) {
+	developer, err := s.organisation(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+
+	property, err := s.ownedProperty(ctx, propertyID, developer.ID)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := property.ValidateMove(models.PropertyStatusDraft); err != nil {
+		return nil, errors.NewAppError(err.Error(), "conflict")
+	}
+
+	fromStatus := property.Status
+	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := s.propertyRepo.UpdateStatus(ctx, propertyID, fromStatus, models.PropertyStatusDraft, tx); err != nil {
+			return err
+		}
+		return tx.Create(&models.PropertyStatusHistory{
+			PropertyID: propertyID,
+			FromStatus: statusHistoryString(fromStatus),
+			ToStatus:   models.PropertyStatusDraft,
+			ChangedBy:  &userID,
+			Reason:     statusHistoryString("Developer withdrew the listing from review"),
+		}).Error
+	})
+	if err != nil {
+		if repositories.IsErrRecordNotFound(err) {
+			return nil, errors.NewAppError(
+				"this listing changed while you were withdrawing it; reload and try again",
+				"conflict",
+			)
+		}
+		logger.Error("failed to withdraw property", "error", err, "property_id", propertyID)
+		return nil, errors.ErrInternalServer
+	}
+
+	logger.Info("property withdrawn from review", "property_id", propertyID, "developer_id", developer.ID)
+	return s.propertyService.GetAdminProperty(ctx, propertyID)
+}
+
+// validateListingEdit re-checks the invariants the create path enforces, on the
+// values the listing will hold after the patch. The admin PATCH predates them;
+// without this a correction could save a listing whose numbers cannot add up —
+// and review would reject it on sight for a reason nobody recorded.
+func validateListingEdit(property *models.Property, req *dto.UpdatePropertyRequest) error {
+	invalid := func(message string) error {
+		return errors.WrapError(errors.ErrValidationFailed, message, "validation_error")
+	}
+
+	target := property.TargetAmount
+	if req.TargetAmount != nil {
+		target = *req.TargetAmount
+	}
+	unitPrice := property.UnitPrice
+	if req.UnitPrice != nil {
+		unitPrice = *req.UnitPrice
+	}
+	totalUnits := property.TotalUnits
+	if req.TotalUnits != nil {
+		totalUnits = *req.TotalUnits
+	}
+	minimum := property.MinimumInvestment
+	if req.MinimumInvestment != nil {
+		minimum = *req.MinimumInvestment
+	}
+
+	if unitPrice*totalUnits != target {
+		return invalid("target_amount must equal unit_price × total_units")
+	}
+	if minimum > target {
+		return invalid("minimum_investment cannot exceed target_amount")
+	}
+
+	launch := property.LaunchDate
+	if req.LaunchDate != nil {
+		parsed, err := time.Parse("2006-01-02", *req.LaunchDate)
+		if err != nil {
+			return invalid("invalid launch_date format, use YYYY-MM-DD")
+		}
+		launch = &parsed
+	}
+	maturity := property.ExpectedCompletionDate
+	if req.MaturityDate != nil {
+		parsed, err := time.Parse("2006-01-02", *req.MaturityDate)
+		if err != nil {
+			return invalid("invalid maturity_date format, use YYYY-MM-DD")
+		}
+		maturity = &parsed
+	}
+	if launch != nil && maturity != nil && !maturity.After(*launch) {
+		return invalid("maturity_date must be after launch_date")
+	}
+
+	return nil
 }

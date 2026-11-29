@@ -317,7 +317,10 @@ func RegisterRoutes(
 	//   GET   /developer/properties              - Own listings, every status
 	//   GET   /developer/properties/:id          - Own listing detail
 	//   POST  /developer/properties              - Create a draft listing
+	//   PATCH /developer/properties/:id          - Correct a draft or a listing
+	//                                              returned for changes
 	//   POST  /developer/properties/:id/submit   - Submit a draft for review
+	//   POST  /developer/properties/:id/withdraw - Take a listing out of review
 	developer := router.Group("/developer")
 	developer.Use(middleware.Auth(cfg, userRepo), middleware.RequireDeveloper())
 	{
@@ -325,7 +328,9 @@ func RegisterRoutes(
 		developer.GET("/properties", developerHandler.ListProperties)
 		developer.GET("/properties/:id", developerHandler.GetProperty)
 		developer.POST("/properties", developerHandler.CreateProperty)
+		developer.PATCH("/properties/:id", developerHandler.UpdateProperty)
 		developer.POST("/properties/:id/submit", developerHandler.SubmitForReview)
+		developer.POST("/properties/:id/withdraw", developerHandler.WithdrawProperty)
 	}
 
 	// ───────────────────────────────────────────────────────────────────

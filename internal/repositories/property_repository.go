@@ -395,7 +395,10 @@ func (r *propertyRepository) UpdateStatus(ctx context.Context, id uuid.UUID, exp
 	}
 
 	if result.RowsAffected == 0 {
-		return fmt.Errorf("property not found or status is not '%s'", expectedFrom)
+		// Wrapping gorm.ErrRecordNotFound is what lets a caller that pinned the
+		// status it read answer "somebody else moved this" as a conflict instead
+		// of reporting a 500 for a lost race.
+		return fmt.Errorf("property not found or status is not '%s': %w", expectedFrom, gorm.ErrRecordNotFound)
 	}
 
 	return nil

@@ -113,13 +113,17 @@ Ordered by value per unit of work:
 | `GET /api/v1/developer/properties` | own listings in **every** status (drafts and review states included) |
 | `GET /api/v1/developer/properties/:id` | own listing detail, with the status history a reviewer's reason lives in |
 | `POST /api/v1/developer/properties` | create a draft owned by the organisation |
+| `PATCH /api/v1/developer/properties/:id` | correct a draft or a listing returned for changes (no platform flags in the body) |
 | `POST /api/v1/developer/properties/:id/submit` | draft / changes_requested → submitted, with an optional note |
+| `POST /api/v1/developer/properties/:id/withdraw` | submitted / changes_requested / rejected → draft, out of the review queue |
 
 The owner is resolved from the token's user on every call (`uq_developers_user`), so no route accepts a
 developer id from a path or body; a listing owned by someone else answers **404**, not 403, so the portal
 cannot be used to discover other partners' listings. Creating and submitting require a `verified`
 organisation, and a submitted listing cannot set `verified`/`featured`/`trending` — the service forces
-them off. The portal screens themselves are still demo data; wiring them is Phase 4.
+them off, and the portal's edit body has no field for them at all. A listing is editable only while it
+is a draft or was returned for changes: once submitted it is frozen so the reviewer decides on the
+version that was sent. The portal screens themselves are still demo data; wiring them is Phase 4.
 
 ### 2A. Features already defined in the app (all demo data)
 

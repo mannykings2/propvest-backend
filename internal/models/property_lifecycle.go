@@ -148,6 +148,15 @@ func (p *Property) CanSubmitForReview() bool {
 	return p.Status == PropertyStatusDraft || p.Status == PropertyStatusChangesRequested
 }
 
+// CanEditDetails reports whether the owner may still change the listing's
+// details: before it is submitted, or after a reviewer sends it back. A listing
+// that is under review is frozen, so the reviewer decides on the version that
+// was sent rather than one edited underneath them. The statuses match
+// CanSubmitForReview, but the two mean different things.
+func (p *Property) CanEditDetails() bool {
+	return p.Status == PropertyStatusDraft || p.Status == PropertyStatusChangesRequested
+}
+
 // IsApproved reports whether the listing has been approved but not yet published.
 func (p *Property) IsApproved() bool {
 	return p.Status == PropertyStatusApproved

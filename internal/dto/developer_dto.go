@@ -57,3 +57,59 @@ func ToDeveloperProfileResponse(d *models.Developer) *DeveloperProfileResponse {
 type SubmitForReviewRequest struct {
 	Note string `json:"note" binding:"omitempty,max=2000"`
 }
+
+// DeveloperUpdatePropertyRequest is the body of PATCH /developer/properties/:id.
+//
+// It carries only the details a partner may correct. featured, verified and
+// trending are deliberately absent: they are the platform's editorial
+// decisions, so there is no field for a request body to set them with — the
+// same rule the create path enforces by stripping them.
+type DeveloperUpdatePropertyRequest struct {
+	Title        *string `json:"title,omitempty" binding:"omitempty,min=5,max=200"`
+	Description  *string `json:"description,omitempty" binding:"omitempty,min=50,max=5000"`
+	PropertyType *string `json:"property_type,omitempty" binding:"omitempty,oneof=residential commercial land"`
+
+	// Location
+	Address   *string  `json:"address,omitempty" binding:"omitempty,min=10,max=500"`
+	City      *string  `json:"city,omitempty" binding:"omitempty,min=2,max=100"`
+	State     *string  `json:"state,omitempty" binding:"omitempty,min=2,max=100"`
+	Country   *string  `json:"country,omitempty" binding:"omitempty,min=2,max=100"`
+	Latitude  *float64 `json:"latitude,omitempty" binding:"omitempty,min=-90,max=90"`
+	Longitude *float64 `json:"longitude,omitempty" binding:"omitempty,min=-180,max=180"`
+
+	// Financial details (all amounts in kobo)
+	TargetAmount      *int64   `json:"target_amount,omitempty" binding:"omitempty,gt=0"`
+	MinimumInvestment *int64   `json:"minimum_investment,omitempty" binding:"omitempty,gt=0"`
+	UnitPrice         *int64   `json:"unit_price,omitempty" binding:"omitempty,gt=0"`
+	TotalUnits        *int64   `json:"total_units,omitempty" binding:"omitempty,gt=0"`
+	ROIPercent        *float64 `json:"roi_percent,omitempty" binding:"omitempty,gt=0,lte=100"`
+
+	// Investment period
+	InvestmentDuration *int    `json:"investment_duration,omitempty" binding:"omitempty,gt=0,lte=120"` // months
+	LaunchDate         *string `json:"launch_date,omitempty"`                                          // YYYY-MM-DD
+	MaturityDate       *string `json:"maturity_date,omitempty"`                                        // YYYY-MM-DD
+}
+
+// ToUpdatePropertyRequest maps a portal edit onto the property service's update
+// body, leaving the platform flags unset.
+func (r DeveloperUpdatePropertyRequest) ToUpdatePropertyRequest() *UpdatePropertyRequest {
+	return &UpdatePropertyRequest{
+		Title:              r.Title,
+		Description:        r.Description,
+		PropertyType:       r.PropertyType,
+		Address:            r.Address,
+		City:               r.City,
+		State:              r.State,
+		Country:            r.Country,
+		Latitude:           r.Latitude,
+		Longitude:          r.Longitude,
+		TargetAmount:       r.TargetAmount,
+		MinimumInvestment:  r.MinimumInvestment,
+		UnitPrice:          r.UnitPrice,
+		TotalUnits:         r.TotalUnits,
+		ROIPercent:         r.ROIPercent,
+		InvestmentDuration: r.InvestmentDuration,
+		LaunchDate:         r.LaunchDate,
+		MaturityDate:       r.MaturityDate,
+	}
+}

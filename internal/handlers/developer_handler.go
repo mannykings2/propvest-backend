@@ -172,6 +172,74 @@ func (h *DeveloperHandler) SubmitForReview(c *gin.Context) {
 	response.SuccessWithMessage(c, http.StatusOK, "Property submitted for review", result)
 }
 
+// UpdateProperty handles PATCH /api/v1/developer/properties/:id
+//
+// Corrects a listing the signed-in developer owns, while it is a draft or has
+// been returned for changes. The platform flags are not part of the body.
+//
+// Error responses:
+//   - 403 Forbidden: the account has no developer organisation
+//   - 404 Not Found: no such listing, or it belongs to another developer
+//   - 409 Conflict: the listing is submitted or being reviewed, so it is frozen
+//   - 422 Unprocessable Entity: the edit would break the listing's numbers
+func (h *DeveloperHandler) UpdateProperty(c *gin.Context) {
+	userID, err := getUserIDFromContext(c)
+	if err != nil {
+		response.Error(c, http.StatusUnauthorized, "Unauthorized")
+		return
+	}
+
+	propertyID, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		response.Error(c, http.StatusBadRequest, "Invalid property ID format")
+		return
+	}
+
+	var req dto.DeveloperUpdatePropertyRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.ValidationError(c, err)
+		return
+	}
+
+	result, err := h.developerService.UpdateProperty(c.Request.Context(), userID, propertyID, req)
+	if err != nil {
+		h.handleError(c, err)
+		return
+	}
+
+	response.SuccessWithMessage(c, http.StatusOK, "Property updated successfully", result)
+}
+
+// WithdrawProperty handles POST /api/v1/developer/properties/:id/withdraw
+//
+// Returns a queued listing to draft so it leaves the review queue.
+//
+// Error responses:
+//   - 403 Forbidden: the account has no developer organisation
+//   - 404 Not Found: no such listing, or it belongs to another developer
+//   - 409 Conflict: the listing is not in a state that can be withdrawn
+func (h *DeveloperHandler) WithdrawProperty(c *gin.Context) {
+	userID, err := getUserIDFromContext(c)
+	if err != nil {
+		response.Error(c, http.StatusUnauthorized, "Unauthorized")
+		return
+	}
+
+	propertyID, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		response.Error(c, http.StatusBadRequest, "Invalid property ID format")
+		return
+	}
+
+	result, err := h.developerService.WithdrawProperty(c.Request.Context(), userID, propertyID)
+	if err != nil {
+		h.handleError(c, err)
+		return
+	}
+
+	response.SuccessWithMessage(c, http.StatusOK, "Property withdrawn from review", result)
+}
+
 // handleError maps developer service errors to HTTP status codes.
 func (h *DeveloperHandler) handleError(c *gin.Context, err error) {
 	respondServiceError(c, err)

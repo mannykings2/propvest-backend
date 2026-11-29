@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/glebarez/sqlite"
 	"github.com/google/uuid"
@@ -87,6 +88,8 @@ type fakePropertyService struct {
 	PropertyService // unreachable methods stay nil
 	ownerSeen       *uuid.UUID
 	createCalls     int
+	updateCalls     int
+	updateSeen      dto.UpdatePropertyRequest
 }
 
 func (f *fakePropertyService) GetAdminProperty(_ context.Context, _ uuid.UUID) (*dto.PropertyAdminResponse, error) {
@@ -97,6 +100,12 @@ func (f *fakePropertyService) CreatePropertyForOwner(_ context.Context, createdB
 	f.createCalls++
 	f.ownerSeen = developerID
 	return &dto.PropertyCreatedResponse{ID: uuid.New(), Status: models.PropertyStatusDraft}, nil
+}
+
+func (f *fakePropertyService) UpdateProperty(_ context.Context, _ uuid.UUID, _ uuid.UUID, req dto.UpdatePropertyRequest) (*dto.PropertyAdminResponse, error) {
+	f.updateCalls++
+	f.updateSeen = req
+	return &dto.PropertyAdminResponse{}, nil
 }
 
 // fakeAdminUsers stands in for the account lookup the submit path uses to find
@@ -156,6 +165,20 @@ func seedDeveloper(repo *fakeDeveloperRepo, status string) (*models.Developer, u
 	return developer, userID
 }
 
+// withNumbers gives a seeded listing the financials the create path would have
+// enforced, so an edit can be judged against them.
+func withNumbers(property *models.Property) *models.Property {
+	property.TargetAmount = 100_000_00
+	property.UnitPrice = 1_000_00
+	property.TotalUnits = 100
+	property.MinimumInvestment = 10_000_00
+	launch := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	maturity := time.Date(2028, 1, 1, 0, 0, 0, 0, time.UTC)
+	property.LaunchDate = &launch
+	property.ExpectedCompletionDate = &maturity
+	return property
+}
+
 func seedProperty(repo *fakePropertyRepo, developerID *uuid.UUID, status string) *models.Property {
 	property := &models.Property{
 		ID:          uuid.New(),
@@ -196,6 +219,12 @@ func TestDeveloperServiceScopesToOwner(t *testing.T) {
 	}
 	if _, err := service.SubmitForReview(ctx, userA, listingB.ID, dto.SubmitForReviewRequest{}); !errors.Is(err, apperrors.ErrPropertyNotFound) {
 		t.Fatalf("another developer's listing must not be submittable, got %v", err)
+	}
+	if _, err := service.UpdateProperty(ctx, userA, listingB.ID, dto.DeveloperUpdatePropertyRequest{}); !errors.Is(err, apperrors.ErrPropertyNotFound) {
+		t.Fatalf("another developer's listing must not be editable, got %v", err)
+	}
+	if _, err := service.WithdrawProperty(ctx, userA, listingB.ID); !errors.Is(err, apperrors.ErrPropertyNotFound) {
+		t.Fatalf("another developer's listing must not be withdrawable, got %v", err)
 	}
 
 	if propertyRepo.properties[listingB.ID].Status != models.PropertyStatusInReview {
@@ -295,6 +324,125 @@ func TestDeveloperServiceSubmitWithoutNoteHasNoPlaceholder(t *testing.T) {
 	}
 	if body := notifier.calls[0].body; body != "Harness Estates submitted a listing for review." {
 		t.Fatalf("admin notification body = %q", body)
+	}
+}
+
+// A listing a reviewer sent back has to be editable, or "request changes" is a
+// dead end: the partner can read the reason but do nothing with it.
+func TestDeveloperServiceEditsListingReturnedForChanges(t *testing.T) {
+	service, developerRepo, propertyRepo, propertyService, _, _ := newDeveloperHarness(t)
+	ctx := context.Background()
+
+	developer, userID := seedDeveloper(developerRepo, models.DeveloperVerificationVerified)
+	listing := withNumbers(seedProperty(propertyRepo, &developer.ID, models.PropertyStatusChangesRequested))
+
+	title := "Harness Court — Revised"
+	if _, err := service.UpdateProperty(ctx, userID, listing.ID, dto.DeveloperUpdatePropertyRequest{Title: &title}); err != nil {
+		t.Fatalf("edit own returned listing: %v", err)
+	}
+
+	if propertyService.updateCalls != 1 {
+		t.Fatalf("the property service was asked to save %d times, want 1", propertyService.updateCalls)
+	}
+	if propertyService.updateSeen.Title == nil || *propertyService.updateSeen.Title != title {
+		t.Fatalf("the edit did not reach the update: %v", propertyService.updateSeen.Title)
+	}
+	// featured/verified/trending are the platform's calls; the portal's body has
+	// no fields for them, so the request handed on must leave them unset.
+	if seen := propertyService.updateSeen; seen.Featured != nil || seen.Verified != nil || seen.Trending != nil {
+		t.Fatal("a developer edit tried to set a platform flag")
+	}
+	if got := propertyRepo.properties[listing.ID].Status; got != models.PropertyStatusChangesRequested {
+		t.Fatalf("editing changed the status to %q, want it left at changes_requested", got)
+	}
+	if len(propertyRepo.statusUpdates) != 0 {
+		t.Fatalf("editing must not move the listing, got %v", propertyRepo.statusUpdates)
+	}
+}
+
+// The reviewer decides on the version that was sent, so a listing under review
+// is frozen.
+func TestDeveloperServiceCannotEditSubmittedListing(t *testing.T) {
+	service, developerRepo, propertyRepo, propertyService, _, _ := newDeveloperHarness(t)
+	ctx := context.Background()
+
+	developer, userID := seedDeveloper(developerRepo, models.DeveloperVerificationVerified)
+	listing := withNumbers(seedProperty(propertyRepo, &developer.ID, models.PropertyStatusSubmitted))
+
+	title := "Edited While Under Review"
+	_, err := service.UpdateProperty(ctx, userID, listing.ID, dto.DeveloperUpdatePropertyRequest{Title: &title})
+	var appErr *apperrors.AppError
+	if !errors.As(err, &appErr) || appErr.Code != "conflict" {
+		t.Fatalf("editing a submitted listing should be a 409-worthy conflict, got %v", err)
+	}
+	if propertyService.updateCalls != 0 {
+		t.Fatal("a frozen listing reached the property service")
+	}
+}
+
+// The create path enforces target = unit_price × total_units; an edit must not
+// be able to save a listing the reviewer would reject on sight.
+func TestDeveloperServiceEditRejectsImpossibleNumbers(t *testing.T) {
+	service, developerRepo, propertyRepo, propertyService, _, _ := newDeveloperHarness(t)
+	ctx := context.Background()
+
+	developer, userID := seedDeveloper(developerRepo, models.DeveloperVerificationVerified)
+	listing := withNumbers(seedProperty(propertyRepo, &developer.ID, models.PropertyStatusChangesRequested))
+
+	// 999.00 × 100 units no longer matches the 100,000.00 target.
+	wrongUnitPrice := int64(999_00)
+	_, err := service.UpdateProperty(ctx, userID, listing.ID, dto.DeveloperUpdatePropertyRequest{UnitPrice: &wrongUnitPrice})
+	if !errors.Is(err, apperrors.ErrValidationFailed) {
+		t.Fatalf("an impossible unit_price should be refused as a validation error, got %v", err)
+	}
+	if propertyService.updateCalls != 0 {
+		t.Fatal("an invalid edit reached the property service")
+	}
+}
+
+func TestDeveloperServiceWithdrawReturnsListingToDraft(t *testing.T) {
+	service, developerRepo, propertyRepo, _, _, db := newDeveloperHarness(t)
+	ctx := context.Background()
+
+	developer, userID := seedDeveloper(developerRepo, models.DeveloperVerificationVerified)
+	listing := seedProperty(propertyRepo, &developer.ID, models.PropertyStatusSubmitted)
+
+	if _, err := service.WithdrawProperty(ctx, userID, listing.ID); err != nil {
+		t.Fatalf("withdraw own submitted listing: %v", err)
+	}
+
+	if got := propertyRepo.properties[listing.ID].Status; got != models.PropertyStatusDraft {
+		t.Fatalf("status after withdraw = %q, want draft", got)
+	}
+	if len(propertyRepo.statusUpdates) != 1 || propertyRepo.statusUpdates[0] != "submitted→draft" {
+		t.Fatalf("expected one submitted→draft move, got %v", propertyRepo.statusUpdates)
+	}
+
+	var history models.PropertyStatusHistory
+	if err := db.Where("property_id = ?", listing.ID).First(&history).Error; err != nil {
+		t.Fatalf("status history missing: %v", err)
+	}
+	if history.FromStatus == nil || *history.FromStatus != models.PropertyStatusSubmitted {
+		t.Fatalf("history from_status = %v, want submitted", history.FromStatus)
+	}
+	if history.ToStatus != models.PropertyStatusDraft {
+		t.Fatalf("history to_status = %q, want draft", history.ToStatus)
+	}
+	if history.ChangedBy == nil || *history.ChangedBy != userID {
+		t.Fatalf("history changed_by = %v, want the withdrawing user", history.ChangedBy)
+	}
+	if history.Reason == nil || !strings.Contains(*history.Reason, "withdrew") {
+		t.Fatalf("history should record the withdrawal, got %v", history.Reason)
+	}
+
+	// A draft is not in the queue, so a second withdraw has nothing to do.
+	_, err := service.WithdrawProperty(ctx, userID, listing.ID)
+	var appErr *apperrors.AppError
+	if !errors.As(err, &appErr) || appErr.Code != "conflict" {
+		t.Fatalf("withdrawing a draft should be a 409-worthy conflict, got %v", err)
+	}
+	if len(propertyRepo.statusUpdates) != 1 {
+		t.Fatalf("the refused withdraw still moved the listing: %v", propertyRepo.statusUpdates)
 	}
 }
 
