@@ -61,7 +61,7 @@ type PropertyDocumentRepository interface {
 	// ═══════════════════════════════════════════════════════════════════════════
 
 	// FindByType retrieves documents of a specific type for a property.
-	// Useful for fetching specific documents like "certificate_of_ownership" or "valuation_report".
+	// Useful for fetching specific documents like "certificate" or "valuation".
 	// If publicOnly is true, only returns public documents.
 	FindByType(ctx context.Context, propertyID uuid.UUID, documentType string, publicOnly bool) ([]models.PropertyDocument, error)
 }

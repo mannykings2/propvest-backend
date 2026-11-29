@@ -135,8 +135,12 @@ type SetCoverImageRequest struct {
 
 // UploadDocumentRequest is used for POST /api/v1/admin/properties/:id/documents
 // Metadata for document uploads. The actual file comes from multipart form.
+//
+// The types are exactly the values chk_property_documents_type accepts
+// (migration 000018). A type outside this list used to pass binding and then
+// fail the insert, so the client saw a 500 for a bad request.
 type UploadDocumentRequest struct {
-	DocumentType string  `form:"document_type" binding:"required,oneof=certificate_of_ownership title_deed survey_plan valuation_report building_approval business_plan financial_projection insurance_policy other"`
+	DocumentType string  `form:"document_type" binding:"required,oneof=title_document survey_plan building_approval certificate legal_document valuation other"`
 	Title        string  `form:"title" binding:"required,min=5,max=200"`
 	Description  *string `form:"description" binding:"omitempty,max=1000"`
 	IsPublic     bool    `form:"is_public"` // If true, visible to all investors

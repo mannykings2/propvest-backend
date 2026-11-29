@@ -542,7 +542,7 @@ func (h *PropertyHandler) SetCoverImage(c *gin.Context) {
 //
 // Form fields:
 //   - document: file (required) - Document file
-//   - document_type: string (required) - certificate_of_ownership|title_deed|etc
+//   - document_type: string (required) - title_document|survey_plan|building_approval|certificate|legal_document|valuation|other
 //   - title: string (required) - Document title
 //   - description: string (optional) - Document description
 //   - is_public: bool (optional) - Make visible to public
