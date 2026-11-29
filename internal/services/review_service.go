@@ -171,7 +171,7 @@ func (s *reviewService) SetDeveloperVerification(ctx context.Context, adminID uu
 	}
 
 	// After the commit: a rolled-back decision must not notify anyone.
-	s.notifyVerificationResult(ctx, developer, previous, req.Decision, notes)
+	s.notifyVerificationResult(ctx, developer, req.Decision, notes)
 
 	logger.Info("developer verification changed",
 		"developer_id", developerID, "from", previous, "to", req.Decision, "admin_id", adminID)
@@ -334,7 +334,7 @@ func (s *reviewService) AssignOwner(ctx context.Context, adminID uuid.UUID, prop
 // The reviewer's note travels in the body: for a suspension or rejection it is
 // the only explanation the developer gets, and a decision without one is the
 // kind of silence that turns into a support ticket.
-func (s *reviewService) notifyVerificationResult(ctx context.Context, developer *models.Developer, previous, decision, notes string) {
+func (s *reviewService) notifyVerificationResult(ctx context.Context, developer *models.Developer, decision, notes string) {
 	if s.notifier == nil {
 		return
 	}
@@ -357,10 +357,11 @@ func (s *reviewService) notifyVerificationResult(ctx context.Context, developer 
 		body += " Reviewer note: " + notes
 	}
 
+	// The type is the same for all three decisions, so the decision itself is
+	// what the portal switches its icon and deep-link on.
 	s.notifier.Notify(ctx, developer.UserID, models.NotificationDeveloperVerification, title, body, map[string]any{
 		"developer_id": developer.ID.String(),
 		"decision":     decision,
-		"previous":     previous,
 	})
 }
 
@@ -394,10 +395,11 @@ func (s *reviewService) notifyReviewDecision(ctx context.Context, property *mode
 		return
 	}
 
+	// The decision and the new status are one-to-one (approve → approved), so
+	// the status is the single machine-readable fact worth carrying.
 	s.notifier.Notify(ctx, developer.UserID, nType, title, reason, map[string]any{
 		"property_id":  property.ID.String(),
 		"developer_id": developer.ID.String(),
-		"decision":     decision,
 		"status":       property.Status,
 	})
 }

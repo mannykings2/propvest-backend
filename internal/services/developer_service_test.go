@@ -278,6 +278,26 @@ func TestDeveloperServiceSubmitForReview(t *testing.T) {
 	}
 }
 
+// A submission with no note must not leak the internal status-history reason
+// ("Developer submitted listing for review") into an admin's inbox.
+func TestDeveloperServiceSubmitWithoutNoteHasNoPlaceholder(t *testing.T) {
+	service, developerRepo, propertyRepo, _, notifier, _ := newDeveloperHarness(t)
+	ctx := context.Background()
+
+	developer, userID := seedDeveloper(developerRepo, models.DeveloperVerificationVerified)
+	draft := seedProperty(propertyRepo, &developer.ID, models.PropertyStatusDraft)
+
+	if _, err := service.SubmitForReview(ctx, userID, draft.ID, dto.SubmitForReviewRequest{}); err != nil {
+		t.Fatalf("submit own draft: %v", err)
+	}
+	if len(notifier.calls) != 2 {
+		t.Fatalf("admins notified = %d, want one per admin", len(notifier.calls))
+	}
+	if body := notifier.calls[0].body; body != "Harness Estates submitted a listing for review." {
+		t.Fatalf("admin notification body = %q", body)
+	}
+}
+
 func TestDeveloperServiceUnverifiedCannotSubmit(t *testing.T) {
 	service, developerRepo, propertyRepo, propertyService, notifier, _ := newDeveloperHarness(t)
 	ctx := context.Background()

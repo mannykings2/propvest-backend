@@ -251,13 +251,15 @@ func (s *developerService) SubmitForReview(ctx context.Context, userID uuid.UUID
 
 	// The submission is committed; the queue now has to hear about it, or it
 	// fills silently until someone happens to open the admin portal.
-	s.notifyReviewQueue(ctx, property, developer, reason)
+	s.notifyReviewQueue(ctx, property, developer, req.Note)
 
 	logger.Info("property submitted for review", "property_id", propertyID, "developer_id", developer.ID)
 	return s.propertyService.GetAdminProperty(ctx, propertyID)
 }
 
 // notifyReviewQueue tells every admin that a listing is now waiting on them.
+// note is the developer's own submit note, not the status-history reason, so
+// the internal placeholder never reaches an admin's inbox.
 // It runs after the submission has committed and never fails the request: the
 // listing is already in the queue, and losing the nudge must not make the
 // partner think their submit failed.
@@ -273,7 +275,7 @@ func (s *developerService) notifyReviewQueue(ctx context.Context, property *mode
 		return
 	}
 
-	body := fmt.Sprintf("%s submitted %q for review.", developer.OrganizationName, property.Title)
+	body := fmt.Sprintf("%s submitted a listing for review.", developer.OrganizationName)
 	if note = strings.TrimSpace(note); note != "" {
 		body += " Note: " + note
 	}
