@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/glebarez/sqlite"
@@ -98,9 +99,20 @@ func (f *fakePropertyService) CreatePropertyForOwner(_ context.Context, createdB
 	return &dto.PropertyCreatedResponse{ID: uuid.New(), Status: models.PropertyStatusDraft}, nil
 }
 
+// fakeAdminUsers stands in for the account lookup the submit path uses to find
+// the people who can review a listing.
+type fakeAdminUsers struct {
+	repositories.UserRepository
+	ids []uuid.UUID
+}
+
+func (f *fakeAdminUsers) ListIDsByRoles(_ context.Context, _ []string) ([]uuid.UUID, error) {
+	return f.ids, nil
+}
+
 // ─── harness ───────────────────────────────────────────────────────────────
 
-func newDeveloperHarness(t *testing.T) (DeveloperService, *fakeDeveloperRepo, *fakePropertyRepo, *fakePropertyService, *gorm.DB) {
+func newDeveloperHarness(t *testing.T) (DeveloperService, *fakeDeveloperRepo, *fakePropertyRepo, *fakePropertyService, *recordingNotifier, *gorm.DB) {
 	t.Helper()
 
 	dsn := "file:" + uuid.NewString() + "?mode=memory&cache=shared"
@@ -123,8 +135,11 @@ func newDeveloperHarness(t *testing.T) (DeveloperService, *fakeDeveloperRepo, *f
 	propertyRepo := &fakePropertyRepo{properties: map[uuid.UUID]*models.Property{}}
 	propertyService := &fakePropertyService{}
 
-	service := NewDeveloperService(developerRepo, propertyRepo, propertyService, db)
-	return service, developerRepo, propertyRepo, propertyService, db
+	notifier := &recordingNotifier{}
+	admins := &fakeAdminUsers{ids: []uuid.UUID{uuid.New(), uuid.New()}}
+
+	service := NewDeveloperService(developerRepo, propertyRepo, propertyService, admins, notifier, db)
+	return service, developerRepo, propertyRepo, propertyService, notifier, db
 }
 
 func seedDeveloper(repo *fakeDeveloperRepo, status string) (*models.Developer, uuid.UUID) {
@@ -156,7 +171,7 @@ func seedProperty(repo *fakePropertyRepo, developerID *uuid.UUID, status string)
 // ─── tests ─────────────────────────────────────────────────────────────────
 
 func TestDeveloperServiceScopesToOwner(t *testing.T) {
-	service, developerRepo, propertyRepo, _, _ := newDeveloperHarness(t)
+	service, developerRepo, propertyRepo, _, _, _ := newDeveloperHarness(t)
 	ctx := context.Background()
 
 	developerA, userA := seedDeveloper(developerRepo, models.DeveloperVerificationVerified)
@@ -197,7 +212,7 @@ func TestDeveloperServiceScopesToOwner(t *testing.T) {
 }
 
 func TestDeveloperServiceSubmitForReview(t *testing.T) {
-	service, developerRepo, propertyRepo, _, db := newDeveloperHarness(t)
+	service, developerRepo, propertyRepo, _, notifier, db := newDeveloperHarness(t)
 	ctx := context.Background()
 
 	developer, userID := seedDeveloper(developerRepo, models.DeveloperVerificationVerified)
@@ -214,6 +229,22 @@ func TestDeveloperServiceSubmitForReview(t *testing.T) {
 	}
 	if len(propertyRepo.statusUpdates) != 1 || propertyRepo.statusUpdates[0] != "draft→submitted" {
 		t.Fatalf("expected one draft→submitted move, got %v", propertyRepo.statusUpdates)
+	}
+
+	// The queue has to hear about it, or submissions pile up unseen.
+	if len(notifier.calls) != 2 {
+		t.Fatalf("submitting should notify every admin, got %d notifications", len(notifier.calls))
+	}
+	for _, call := range notifier.calls {
+		if call.nType != models.NotificationPropertySubmitted {
+			t.Fatalf("admin notification type = %q, want %q", call.nType, models.NotificationPropertySubmitted)
+		}
+		if !strings.Contains(call.body, "Added the valuation report") {
+			t.Fatalf("admin notification dropped the developer's note: %q", call.body)
+		}
+		if call.metadata["property_id"] != draft.ID.String() {
+			t.Fatalf("admin notification metadata property_id = %v, want %s", call.metadata["property_id"], draft.ID)
+		}
 	}
 
 	var history models.PropertyStatusHistory
@@ -248,7 +279,7 @@ func TestDeveloperServiceSubmitForReview(t *testing.T) {
 }
 
 func TestDeveloperServiceUnverifiedCannotSubmit(t *testing.T) {
-	service, developerRepo, propertyRepo, propertyService, _ := newDeveloperHarness(t)
+	service, developerRepo, propertyRepo, propertyService, notifier, _ := newDeveloperHarness(t)
 	ctx := context.Background()
 
 	developer, userID := seedDeveloper(developerRepo, models.DeveloperVerificationPending)
@@ -262,6 +293,9 @@ func TestDeveloperServiceUnverifiedCannotSubmit(t *testing.T) {
 	}
 	if propertyService.createCalls != 0 {
 		t.Fatal("the unverified create reached the property service")
+	}
+	if len(notifier.calls) != 0 {
+		t.Fatalf("a refused submit must not page the admins, got %d notifications", len(notifier.calls))
 	}
 
 	profile, err := service.GetProfile(ctx, userID)
@@ -277,7 +311,7 @@ func TestDeveloperServiceUnverifiedCannotSubmit(t *testing.T) {
 }
 
 func TestDeveloperServiceCreateUsesOrganisationAsOwner(t *testing.T) {
-	service, developerRepo, _, propertyService, _ := newDeveloperHarness(t)
+	service, developerRepo, _, propertyService, _, _ := newDeveloperHarness(t)
 	ctx := context.Background()
 
 	developer, userID := seedDeveloper(developerRepo, models.DeveloperVerificationVerified)
@@ -299,7 +333,7 @@ func TestDeveloperServiceCreateUsesOrganisationAsOwner(t *testing.T) {
 }
 
 func TestDeveloperServiceUnknownAccountHasNoOrganisation(t *testing.T) {
-	service, _, _, _, _ := newDeveloperHarness(t)
+	service, _, _, _, _, _ := newDeveloperHarness(t)
 
 	_, err := service.GetProfile(context.Background(), uuid.New())
 	if !errors.Is(err, apperrors.ErrForbidden) {

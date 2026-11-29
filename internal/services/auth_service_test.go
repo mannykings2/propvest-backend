@@ -119,6 +119,14 @@ func (m *MockUserRepository) ListForMessaging(ctx context.Context, filter reposi
 	return args.Get(0).([]*models.User), args.Error(1)
 }
 
+func (m *MockUserRepository) ListIDsByRoles(ctx context.Context, roles []string) ([]uuid.UUID, error) {
+	args := m.Called(ctx, roles)
+	if args.Get(0) == nil {
+		return nil, args.Error(1)
+	}
+	return args.Get(0).([]uuid.UUID), args.Error(1)
+}
+
 func (m *MockUserRepository) FindByIDWithWalletAndInvestments(ctx context.Context, id uuid.UUID) (*models.User, error) {
 	args := m.Called(ctx, id)
 	if args.Get(0) == nil {

@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"github.com/google/uuid"
@@ -48,6 +49,8 @@ type developerService struct {
 	developerRepo   repositories.DeveloperRepository
 	propertyRepo    repositories.PropertyRepository
 	propertyService PropertyService
+	userRepo        repositories.UserRepository
+	notifier        NotificationService
 	db              *gorm.DB
 }
 
@@ -56,12 +59,16 @@ func NewDeveloperService(
 	developerRepo repositories.DeveloperRepository,
 	propertyRepo repositories.PropertyRepository,
 	propertyService PropertyService,
+	userRepo repositories.UserRepository,
+	notifier NotificationService,
 	db *gorm.DB,
 ) DeveloperService {
 	return &developerService{
 		developerRepo:   developerRepo,
 		propertyRepo:    propertyRepo,
 		propertyService: propertyService,
+		userRepo:        userRepo,
+		notifier:        notifier,
 		db:              db,
 	}
 }
@@ -242,6 +249,42 @@ func (s *developerService) SubmitForReview(ctx context.Context, userID uuid.UUID
 		return nil, errors.ErrInternalServer
 	}
 
+	// The submission is committed; the queue now has to hear about it, or it
+	// fills silently until someone happens to open the admin portal.
+	s.notifyReviewQueue(ctx, property, developer, reason)
+
 	logger.Info("property submitted for review", "property_id", propertyID, "developer_id", developer.ID)
 	return s.propertyService.GetAdminProperty(ctx, propertyID)
+}
+
+// notifyReviewQueue tells every admin that a listing is now waiting on them.
+// It runs after the submission has committed and never fails the request: the
+// listing is already in the queue, and losing the nudge must not make the
+// partner think their submit failed.
+func (s *developerService) notifyReviewQueue(ctx context.Context, property *models.Property, developer *models.Developer, note string) {
+	if s.notifier == nil || s.userRepo == nil {
+		return
+	}
+
+	adminIDs, err := s.userRepo.ListIDsByRoles(ctx, []string{"admin", "super_admin"})
+	if err != nil {
+		logger.Error("could not load admins to notify about a submitted listing",
+			"error", err, "property_id", property.ID)
+		return
+	}
+
+	body := fmt.Sprintf("%s submitted %q for review.", developer.OrganizationName, property.Title)
+	if note = strings.TrimSpace(note); note != "" {
+		body += " Note: " + note
+	}
+	metadata := map[string]any{
+		"property_id":  property.ID.String(),
+		"developer_id": developer.ID.String(),
+		"status":       models.PropertyStatusSubmitted,
+	}
+
+	for _, adminID := range adminIDs {
+		s.notifier.Notify(ctx, adminID, models.NotificationPropertySubmitted,
+			"Listing submitted for review: "+property.Title, body, metadata)
+	}
 }

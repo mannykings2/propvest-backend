@@ -53,6 +53,10 @@ func (n *Notification) MarkAsRead() {
 // own declaration so adding it did not realign the whole block above.
 const NotificationDeveloperVerification = "developer_verification"
 
+// NotificationPropertySubmitted tells the review queue that a developer has
+// sent a listing in. It goes to admins, not to the developer.
+const NotificationPropertySubmitted = "property_submitted"
+
 // Common notification type labels.
 const (
 	NotificationDepositSuccess     = "deposit_success"

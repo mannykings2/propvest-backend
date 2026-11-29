@@ -39,6 +39,12 @@ type UserRepository interface {
 	ListForMessaging(ctx context.Context, filter UserFilter, limit int) ([]*models.User, error)
 	FindByIDWithWalletAndInvestments(ctx context.Context, id uuid.UUID) (*models.User, error)
 
+	// ListIDsByRoles returns the ids of active accounts holding any of the given
+	// roles. It exists for fan-out notifications ("tell whoever can act on this")
+	// and returns ids only, so a notification path never loads credentials or
+	// profile PII to work out its recipients.
+	ListIDsByRoles(ctx context.Context, roles []string) ([]uuid.UUID, error)
+
 	// FindSessionState loads the narrow account state the auth middleware
 	// re-checks on every authenticated request: RBAC role, active/suspended
 	// flags, and the verification flags the launch policy gates read.
@@ -80,6 +86,25 @@ func NewUserRepository(db *gorm.DB) UserRepository {
 //   - Generating UUID (via database default)
 //   - Running BeforeCreate hooks (e.g., UserCode generation)
 //
+// ListIDsByRoles returns the ids of active accounts holding any of the roles.
+func (r *userRepository) ListIDsByRoles(ctx context.Context, roles []string) ([]uuid.UUID, error) {
+	if len(roles) == 0 {
+		return nil, nil
+	}
+
+	var ids []uuid.UUID
+	err := r.WithContext(ctx).
+		Model(&models.User{}).
+		Where("role IN ?", roles).
+		Where("is_active = ?", true).
+		Where("suspended_at IS NULL").
+		Pluck("id", &ids).Error
+	if err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
+
 // HasPendingDeletion checks for a live (not cancelled/executed) erasure
 // request. One indexed lookup on the partial unique index's target column.
 func (r *userRepository) HasPendingDeletion(ctx context.Context, userID uuid.UUID) (bool, error) {

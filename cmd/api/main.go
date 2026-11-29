@@ -250,7 +250,7 @@ func main() {
 	// Developer portal (Phase 1B). The owner is resolved from the token's user on
 	// every call, so no handler ever receives a developer id from a request.
 	developerRepo := repositories.NewDeveloperRepository(database.DB)
-	developerService := services.NewDeveloperService(developerRepo, propertyRepo, propertyService, database.DB)
+	developerService := services.NewDeveloperService(developerRepo, propertyRepo, propertyService, userRepo, notificationService, database.DB)
 	developerHandler := handlers.NewDeveloperHandler(developerService)
 
 	// Admin review queue (Phase 3): verification, listing decisions, ownership.
