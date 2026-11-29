@@ -296,13 +296,19 @@ func (s *propertyService) UpdateProperty(ctx context.Context, adminID uuid.UUID,
 
 	// Update basic fields
 	if req.Title != nil {
+		// Regenerate the slug only when the title really changed. A client that
+		// resends the whole form (the developer portal does) would otherwise mint
+		// a fresh URL — and a "-xxxxxx" suffix, because the current slug is taken
+		// by this very listing — on every save.
+		renamed := makeSlug(*req.Title) != makeSlug(property.Title)
 		property.Title = *req.Title
-		// Regenerate slug if title changed
-		newSlug, err := s.generateUniqueSlug(ctx, *req.Title)
-		if err != nil {
-			return nil, err
+		if renamed {
+			newSlug, err := s.generateUniqueSlug(ctx, *req.Title)
+			if err != nil {
+				return nil, err
+			}
+			property.Slug = newSlug
 		}
-		property.Slug = newSlug
 	}
 
 	if req.Description != nil {

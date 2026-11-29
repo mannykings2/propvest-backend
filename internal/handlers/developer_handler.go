@@ -240,6 +240,51 @@ func (h *DeveloperHandler) WithdrawProperty(c *gin.Context) {
 	response.SuccessWithMessage(c, http.StatusOK, "Property withdrawn from review", result)
 }
 
+// UploadDocument handles POST /api/v1/developer/properties/:id/documents
+//
+// Attaches an evidence file (multipart form field "document") to a listing the
+// signed-in developer owns. The document is stored private; only an admin can
+// make one public.
+//
+// Error responses:
+//   - 400 Bad Request: no file in the form
+//   - 404 Not Found: no such listing, or it belongs to another developer
+//   - 409 Conflict: the listing is submitted or being reviewed, so it is frozen
+//   - 422 Unprocessable Entity: unsupported file type/size, or unknown document_type
+func (h *DeveloperHandler) UploadDocument(c *gin.Context) {
+	userID, err := getUserIDFromContext(c)
+	if err != nil {
+		response.Error(c, http.StatusUnauthorized, "Unauthorized")
+		return
+	}
+
+	propertyID, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		response.Error(c, http.StatusBadRequest, "Invalid property ID format")
+		return
+	}
+
+	file, err := c.FormFile("document")
+	if err != nil {
+		response.Error(c, http.StatusBadRequest, "No document file provided")
+		return
+	}
+
+	var req dto.DeveloperUploadDocumentRequest
+	if err := c.ShouldBind(&req); err != nil {
+		response.ValidationError(c, err)
+		return
+	}
+
+	result, err := h.developerService.UploadDocument(c.Request.Context(), userID, propertyID, file, req)
+	if err != nil {
+		h.handleError(c, err)
+		return
+	}
+
+	response.SuccessWithMessage(c, http.StatusCreated, "Document uploaded successfully", result)
+}
+
 // handleError maps developer service errors to HTTP status codes.
 func (h *DeveloperHandler) handleError(c *gin.Context, err error) {
 	respondServiceError(c, err)

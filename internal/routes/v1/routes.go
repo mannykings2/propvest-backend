@@ -321,6 +321,7 @@ func RegisterRoutes(
 	//                                              returned for changes
 	//   POST  /developer/properties/:id/submit   - Submit a draft for review
 	//   POST  /developer/properties/:id/withdraw - Take a listing out of review
+	//   POST  /developer/properties/:id/documents - Upload a private evidence file
 	developer := router.Group("/developer")
 	developer.Use(middleware.Auth(cfg, userRepo), middleware.RequireDeveloper())
 	{
@@ -331,6 +332,7 @@ func RegisterRoutes(
 		developer.PATCH("/properties/:id", developerHandler.UpdateProperty)
 		developer.POST("/properties/:id/submit", developerHandler.SubmitForReview)
 		developer.POST("/properties/:id/withdraw", developerHandler.WithdrawProperty)
+		developer.POST("/properties/:id/documents", developerHandler.UploadDocument)
 	}
 
 	// ───────────────────────────────────────────────────────────────────

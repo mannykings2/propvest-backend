@@ -90,6 +90,18 @@ type DeveloperUpdatePropertyRequest struct {
 	MaturityDate       *string `json:"maturity_date,omitempty"`                                        // YYYY-MM-DD
 }
 
+// DeveloperUploadDocumentRequest is the multipart body of
+// POST /developer/properties/:id/documents.
+//
+// There is no is_public field on purpose: a partner's evidence is private, and
+// making a document public is the platform's decision. The allowed types are
+// the ones the property_documents CHECK constraint accepts — the wizard's three
+// required documents are title_document, survey_plan and building_approval.
+type DeveloperUploadDocumentRequest struct {
+	DocumentType string `form:"document_type" binding:"required,oneof=title_document survey_plan building_approval certificate legal_document valuation other"`
+	Title        string `form:"title" binding:"required,min=3,max=200"`
+}
+
 // ToUpdatePropertyRequest maps a portal edit onto the property service's update
 // body, leaving the platform flags unset.
 func (r DeveloperUpdatePropertyRequest) ToUpdatePropertyRequest() *UpdatePropertyRequest {

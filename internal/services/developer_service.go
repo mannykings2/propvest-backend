@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"fmt"
+	"mime/multipart"
 	"strings"
 	"time"
 
@@ -51,6 +52,11 @@ type DeveloperService interface {
 	// WithdrawProperty takes a listing out of the review queue by returning it to
 	// draft, so it can be corrected without waiting for a reviewer to decide.
 	WithdrawProperty(ctx context.Context, userID uuid.UUID, propertyID uuid.UUID) (*dto.PropertyAdminResponse, error)
+
+	// UploadDocument attaches an evidence file to a listing the developer owns,
+	// while it is still theirs to change. The document is always private: the
+	// platform decides what investors may see.
+	UploadDocument(ctx context.Context, userID uuid.UUID, propertyID uuid.UUID, file *multipart.FileHeader, req dto.DeveloperUploadDocumentRequest) (*dto.DocumentUploadedResponse, error)
 }
 
 // developerService is the concrete implementation.
@@ -395,31 +401,63 @@ func (s *developerService) WithdrawProperty(ctx context.Context, userID uuid.UUI
 	return s.propertyService.GetAdminProperty(ctx, propertyID)
 }
 
+// UploadDocument attaches an evidence file to a listing this developer owns.
+//
+// The same rule as an edit applies: the reviewer decides on the version that was
+// sent, so evidence may be added while the listing is a draft or was sent back,
+// and not while it sits in the queue. The document is forced private — the
+// wizard collects title, survey plan and building approval as support for a
+// review, not for publication — and the request has no is_public field to argue
+// with, because visibility is an admin decision like the platform flags.
+func (s *developerService) UploadDocument(ctx context.Context, userID uuid.UUID, propertyID uuid.UUID, file *multipart.FileHeader, req dto.DeveloperUploadDocumentRequest) (*dto.DocumentUploadedResponse, error) {
+	developer, err := s.organisation(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+
+	property, err := s.ownedProperty(ctx, propertyID, developer.ID)
+	if err != nil {
+		return nil, err
+	}
+
+	if !property.CanEditDetails() {
+		return nil, errors.NewAppError(
+			"documents can only be added while the listing is a draft or was returned for changes (status: "+property.Status+")",
+			"conflict",
+		)
+	}
+
+	// The shared upload path owns file validation, the Cloudinary call and the
+	// row itself; only the organisation and the state check are the portal's.
+	result, err := s.propertyService.UploadDocument(ctx, userID, propertyID, file, dto.UploadDocumentRequest{
+		DocumentType: req.DocumentType,
+		Title:        req.Title,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	logger.Info("developer document uploaded", "property_id", propertyID, "developer_id", developer.ID, "document_id", result.DocumentID)
+	return result, nil
+}
+
 // validateListingEdit re-checks the invariants the create path enforces, on the
 // values the listing will hold after the patch. The admin PATCH predates them;
 // without this a correction could save a listing whose numbers cannot add up —
 // and review would reject it on sight for a reason nobody recorded.
+//
+// Only the rules nothing downstream enforces are repeated here. The shared
+// update path parses both dates before it writes, so a malformed date is still
+// its error; this only has to compare the two.
 func validateListingEdit(property *models.Property, req *dto.UpdatePropertyRequest) error {
 	invalid := func(message string) error {
 		return errors.WrapError(errors.ErrValidationFailed, message, "validation_error")
 	}
 
-	target := property.TargetAmount
-	if req.TargetAmount != nil {
-		target = *req.TargetAmount
-	}
-	unitPrice := property.UnitPrice
-	if req.UnitPrice != nil {
-		unitPrice = *req.UnitPrice
-	}
-	totalUnits := property.TotalUnits
-	if req.TotalUnits != nil {
-		totalUnits = *req.TotalUnits
-	}
-	minimum := property.MinimumInvestment
-	if req.MinimumInvestment != nil {
-		minimum = *req.MinimumInvestment
-	}
+	target := valueOr(req.TargetAmount, property.TargetAmount)
+	unitPrice := valueOr(req.UnitPrice, property.UnitPrice)
+	totalUnits := valueOr(req.TotalUnits, property.TotalUnits)
+	minimum := valueOr(req.MinimumInvestment, property.MinimumInvestment)
 
 	if unitPrice*totalUnits != target {
 		return invalid("target_amount must equal unit_price × total_units")
@@ -428,25 +466,29 @@ func validateListingEdit(property *models.Property, req *dto.UpdatePropertyReque
 		return invalid("minimum_investment cannot exceed target_amount")
 	}
 
-	launch := property.LaunchDate
+	launch, maturity := property.LaunchDate, property.ExpectedCompletionDate
 	if req.LaunchDate != nil {
-		parsed, err := time.Parse("2006-01-02", *req.LaunchDate)
-		if err != nil {
-			return invalid("invalid launch_date format, use YYYY-MM-DD")
+		if parsed, err := time.Parse("2006-01-02", *req.LaunchDate); err == nil {
+			launch = &parsed
 		}
-		launch = &parsed
 	}
-	maturity := property.ExpectedCompletionDate
 	if req.MaturityDate != nil {
-		parsed, err := time.Parse("2006-01-02", *req.MaturityDate)
-		if err != nil {
-			return invalid("invalid maturity_date format, use YYYY-MM-DD")
+		if parsed, err := time.Parse("2006-01-02", *req.MaturityDate); err == nil {
+			maturity = &parsed
 		}
-		maturity = &parsed
 	}
 	if launch != nil && maturity != nil && !maturity.After(*launch) {
 		return invalid("maturity_date must be after launch_date")
 	}
 
 	return nil
+}
+
+// valueOr returns the patch value when the request set it, else the value the
+// listing already holds.
+func valueOr[T any](patch *T, current T) T {
+	if patch != nil {
+		return *patch
+	}
+	return current
 }

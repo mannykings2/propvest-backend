@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"errors"
+	"mime/multipart"
 	"strings"
 	"testing"
 	"time"
@@ -90,6 +91,8 @@ type fakePropertyService struct {
 	createCalls     int
 	updateCalls     int
 	updateSeen      dto.UpdatePropertyRequest
+	documentCalls   int
+	documentSeen    dto.UploadDocumentRequest
 }
 
 func (f *fakePropertyService) GetAdminProperty(_ context.Context, _ uuid.UUID) (*dto.PropertyAdminResponse, error) {
@@ -106,6 +109,12 @@ func (f *fakePropertyService) UpdateProperty(_ context.Context, _ uuid.UUID, _ u
 	f.updateCalls++
 	f.updateSeen = req
 	return &dto.PropertyAdminResponse{}, nil
+}
+
+func (f *fakePropertyService) UploadDocument(_ context.Context, _ uuid.UUID, _ uuid.UUID, _ *multipart.FileHeader, req dto.UploadDocumentRequest) (*dto.DocumentUploadedResponse, error) {
+	f.documentCalls++
+	f.documentSeen = req
+	return &dto.DocumentUploadedResponse{DocumentID: uuid.New()}, nil
 }
 
 // fakeAdminUsers stands in for the account lookup the submit path uses to find
@@ -225,6 +234,10 @@ func TestDeveloperServiceScopesToOwner(t *testing.T) {
 	}
 	if _, err := service.WithdrawProperty(ctx, userA, listingB.ID); !errors.Is(err, apperrors.ErrPropertyNotFound) {
 		t.Fatalf("another developer's listing must not be withdrawable, got %v", err)
+	}
+	if _, err := service.UploadDocument(ctx, userA, listingB.ID, &multipart.FileHeader{Filename: "x.pdf"},
+		dto.DeveloperUploadDocumentRequest{DocumentType: "title_document", Title: "Not mine"}); !errors.Is(err, apperrors.ErrPropertyNotFound) {
+		t.Fatalf("evidence must not be attachable to another developer's listing, got %v", err)
 	}
 
 	if propertyRepo.properties[listingB.ID].Status != models.PropertyStatusInReview {
@@ -443,6 +456,76 @@ func TestDeveloperServiceWithdrawReturnsListingToDraft(t *testing.T) {
 	}
 	if len(propertyRepo.statusUpdates) != 1 {
 		t.Fatalf("the refused withdraw still moved the listing: %v", propertyRepo.statusUpdates)
+	}
+}
+
+// The wizard's three required documents (title, survey plan, building approval)
+// are evidence for the reviewer, so they must land private even though the
+// shared admin upload path has a public flag the portal does not expose.
+func TestDeveloperServiceUploadsPrivateDocument(t *testing.T) {
+	service, developerRepo, propertyRepo, propertyService, _, _ := newDeveloperHarness(t)
+	ctx := context.Background()
+
+	developer, userID := seedDeveloper(developerRepo, models.DeveloperVerificationVerified)
+	listing := seedProperty(propertyRepo, &developer.ID, models.PropertyStatusChangesRequested)
+
+	result, err := service.UploadDocument(ctx, userID, listing.ID, &multipart.FileHeader{Filename: "title.pdf"},
+		dto.DeveloperUploadDocumentRequest{DocumentType: "title_document", Title: "Property title deed"})
+	if err != nil {
+		t.Fatalf("upload evidence to own returned listing: %v", err)
+	}
+	if result == nil || result.DocumentID == uuid.Nil {
+		t.Fatalf("upload returned no document: %+v", result)
+	}
+	if propertyService.documentCalls != 1 {
+		t.Fatalf("the upload path was called %d times, want 1", propertyService.documentCalls)
+	}
+	if propertyService.documentSeen.IsPublic {
+		t.Fatal("a developer upload asked for a public document")
+	}
+	if got := propertyService.documentSeen.DocumentType; got != "title_document" {
+		t.Fatalf("document_type = %q, want title_document", got)
+	}
+	if got := propertyRepo.properties[listing.ID].Status; got != models.PropertyStatusChangesRequested {
+		t.Fatalf("uploading evidence changed the status to %q", got)
+	}
+}
+
+// Uploading evidence is preparation, not submission: an organisation still
+// waiting for verification can finish its wizard, and is stopped at submit.
+func TestDeveloperServicePendingOrganisationCanUploadEvidence(t *testing.T) {
+	service, developerRepo, propertyRepo, propertyService, _, _ := newDeveloperHarness(t)
+	ctx := context.Background()
+
+	developer, userID := seedDeveloper(developerRepo, models.DeveloperVerificationPending)
+	listing := seedProperty(propertyRepo, &developer.ID, models.PropertyStatusDraft)
+
+	if _, err := service.UploadDocument(ctx, userID, listing.ID, &multipart.FileHeader{Filename: "survey.pdf"},
+		dto.DeveloperUploadDocumentRequest{DocumentType: "survey_plan", Title: "Survey plan"}); err != nil {
+		t.Fatalf("a pending organisation should be able to prepare its draft: %v", err)
+	}
+	if propertyService.documentCalls != 1 {
+		t.Fatalf("the upload path was called %d times, want 1", propertyService.documentCalls)
+	}
+}
+
+// Evidence is part of the version the reviewer was sent, so a queued listing is
+// frozen here for the same reason it is frozen for edits.
+func TestDeveloperServiceCannotUploadToFrozenListing(t *testing.T) {
+	service, developerRepo, propertyRepo, propertyService, _, _ := newDeveloperHarness(t)
+	ctx := context.Background()
+
+	developer, userID := seedDeveloper(developerRepo, models.DeveloperVerificationVerified)
+	listing := seedProperty(propertyRepo, &developer.ID, models.PropertyStatusInReview)
+
+	_, err := service.UploadDocument(ctx, userID, listing.ID, &multipart.FileHeader{Filename: "title.pdf"},
+		dto.DeveloperUploadDocumentRequest{DocumentType: "title_document", Title: "Property title deed"})
+	var appErr *apperrors.AppError
+	if !errors.As(err, &appErr) || appErr.Code != "conflict" {
+		t.Fatalf("uploading to a listing under review should be a 409-worthy conflict, got %v", err)
+	}
+	if propertyService.documentCalls != 0 {
+		t.Fatal("a frozen listing reached the upload path")
 	}
 }
 
