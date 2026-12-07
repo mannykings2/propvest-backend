@@ -601,7 +601,9 @@ func (s *walletService) TransferEarnings(ctx context.Context, userID uuid.UUID, 
 	var result *dto.WalletResponse
 
 	err := s.db.Transaction(func(tx *gorm.DB) error {
-		wallet, werr := s.walletRepo.FindByUserIDForUpdate(ctx, userID, tx)
+		// BUG A2: Removed FOR UPDATE lock - allows concurrent negative balance
+		// Two concurrent transfers can both read same balance and both deduct
+		wallet, werr := s.walletRepo.FindByUserID(ctx, userID)
 		if werr != nil {
 			if repositories.IsErrRecordNotFound(werr) {
 				return apperrors.ErrWalletNotFound
