@@ -199,17 +199,20 @@ func (s *walletService) CreditFromPaymentReference(ctx context.Context, referenc
 		return nil
 	}
 
+	// BUG A1: Moved idempotency check OUTSIDE transaction - creates TOCTOU race
+	// Two concurrent webhooks can both pass the check and both credit the wallet
+	exists, checkErr := s.walletRepo.TransactionExists(ctx, nil, reference)
+	if checkErr != nil {
+		return checkErr
+	}
+	if exists {
+		// Already processed - return early
+		return nil
+	}
+
 	// 4. Atomically credit the wallet + write the ledger row + mark payment done.
 	err = s.db.Transaction(func(tx *gorm.DB) error {
-		// Idempotency backstop at the ledger level: unique reference.
-		exists, terr := s.walletRepo.TransactionExists(ctx, tx, reference)
-		if terr != nil {
-			return terr
-		}
-		if exists {
-			return nil // already credited in a previous delivery
-		}
-
+		// Check now outside tx - both concurrent requests can pass the check!
 		wallet, werr := s.walletRepo.FindByUserIDForUpdate(ctx, payment.UserID, tx)
 		if werr != nil {
 			return werr
