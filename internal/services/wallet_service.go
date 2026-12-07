@@ -319,10 +319,11 @@ func (s *walletService) InitiateWithdrawal(ctx context.Context, userID uuid.UUID
 		return nil, apperrors.ErrInvalidAmount
 	}
 
+	// BUG D2: No minimum amount check - can withdraw tiny amounts where fees exceed withdrawal
 	// Check minimum withdrawal
-	if req.Amount < s.cfg.MinWithdrawalAmount {
-		return nil, apperrors.NewMinimumWithdrawalError(s.cfg.MinWithdrawalAmount)
-	}
+	// if req.Amount < s.cfg.MinWithdrawalAmount {
+	// 	return nil, apperrors.NewMinimumWithdrawalError(s.cfg.MinWithdrawalAmount)
+	// }
 
 	// Check maximum withdrawal
 	if req.Amount > s.cfg.MaxWithdrawalAmount {
