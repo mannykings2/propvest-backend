@@ -93,6 +93,11 @@ type fakePropertyService struct {
 	updateSeen      dto.UpdatePropertyRequest
 	documentCalls   int
 	documentSeen    dto.UploadDocumentRequest
+	documentTypes   []string
+}
+
+func (f *fakePropertyService) DocumentTypes(_ context.Context, _ uuid.UUID) ([]string, error) {
+	return f.documentTypes, nil
 }
 
 func (f *fakePropertyService) GetAdminProperty(_ context.Context, _ uuid.UUID) (*dto.PropertyAdminResponse, error) {
@@ -151,7 +156,9 @@ func newDeveloperHarness(t *testing.T) (DeveloperService, *fakeDeveloperRepo, *f
 
 	developerRepo := &fakeDeveloperRepo{byUser: map[uuid.UUID]*models.Developer{}}
 	propertyRepo := &fakePropertyRepo{properties: map[uuid.UUID]*models.Property{}}
-	propertyService := &fakePropertyService{}
+	// A listing in this harness has the wizard's three documents unless a test
+	// says otherwise, so the submit tests exercise the move they are about.
+	propertyService := &fakePropertyService{documentTypes: []string{"title_document", "survey_plan", "building_approval"}}
 
 	notifier := &recordingNotifier{}
 	admins := &fakeAdminUsers{ids: []uuid.UUID{uuid.New(), uuid.New()}}
@@ -317,6 +324,36 @@ func TestDeveloperServiceSubmitForReview(t *testing.T) {
 	}
 	if len(propertyRepo.statusUpdates) != 1 {
 		t.Fatalf("the refused submit still moved the listing: %v", propertyRepo.statusUpdates)
+	}
+}
+
+// A submission missing the wizard's evidence is refused before it reaches the
+// queue, and the refusal says which documents are absent.
+func TestDeveloperServiceSubmitRequiresWizardDocuments(t *testing.T) {
+	service, developerRepo, propertyRepo, propertyService, notifier, _ := newDeveloperHarness(t)
+	ctx := context.Background()
+
+	developer, userID := seedDeveloper(developerRepo, models.DeveloperVerificationVerified)
+	draft := seedProperty(propertyRepo, &developer.ID, models.PropertyStatusDraft)
+	// The title is attached, but a certificate is not one of the required three.
+	propertyService.documentTypes = []string{"title_document", "certificate"}
+
+	_, err := service.SubmitForReview(ctx, userID, draft.ID, dto.SubmitForReviewRequest{})
+	if !errors.Is(err, apperrors.ErrValidationFailed) {
+		t.Fatalf("an incomplete submission should be a validation error, got %v", err)
+	}
+	message := err.Error()
+	if !strings.Contains(message, "survey plan") || !strings.Contains(message, "building approval") {
+		t.Fatalf("the refusal should name the missing documents, got %q", message)
+	}
+	if strings.Contains(message, "title document") {
+		t.Fatalf("the refusal named a document that is attached: %q", message)
+	}
+	if got := propertyRepo.properties[draft.ID].Status; got != models.PropertyStatusDraft {
+		t.Fatalf("a refused submission moved the listing to %q", got)
+	}
+	if len(notifier.calls) != 0 {
+		t.Fatalf("a refused submission notified %d admins", len(notifier.calls))
 	}
 }
 

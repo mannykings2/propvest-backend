@@ -65,9 +65,10 @@ type LedgerService interface {
 	// touches principal. Zero when no rate is configured for the product.
 	PerformanceFeeKobo(ctx context.Context, grossKobo int64, productCode *string) (feeKobo, netKobo int64, err error)
 	// OffplanFeeKobo = the configured subscription fee on an off-plan down
-	// payment (default 2%). Admin-editable through the fee rule, so the rate is
-	// never hard-coded in the subscription path.
-	OffplanFeeKobo(ctx context.Context, downKobo int64) (feeKobo int64, err error)
+	// payment (default 2%), plus the rule it came from. One read serves both
+	// the charge and the terms snapshot, so a snapshot cannot record a rule
+	// other than the one applied. Admin-editable, never hard-coded.
+	OffplanFeeKobo(ctx context.Context, downKobo int64) (feeKobo int64, rule models.FeeRule, err error)
 	// FeeRule exposes one active rule so a caller that freezes terms (an
 	// off-plan subscription's snapshot) records the rate it actually applied
 	// instead of a copy of the rate it expected.
@@ -438,17 +439,17 @@ func (s *ledgerService) FeeRule(ctx context.Context, code string) (models.FeeRul
 	return s.findFeeRule(ctx, code)
 }
 
-func (s *ledgerService) OffplanFeeKobo(ctx context.Context, downKobo int64) (int64, error) {
+func (s *ledgerService) OffplanFeeKobo(ctx context.Context, downKobo int64) (int64, models.FeeRule, error) {
 	rule, ok, err := s.findFeeRule(ctx, models.FeeRuleOffplan)
 	if err != nil {
-		return 0, err
+		return 0, models.FeeRule{}, err
 	}
 	if !ok {
 		// Same rule as withdrawals: charging without a rule is a bug, not a
 		// zero fee.
-		return 0, fmt.Errorf("fee engine: no active off-plan subscription fee rule")
+		return 0, models.FeeRule{}, fmt.Errorf("fee engine: no active off-plan subscription fee rule")
 	}
-	return feeFromRule(rule, downKobo), nil
+	return feeFromRule(rule, downKobo), rule, nil
 }
 
 // ── Trust checks ───────────────────────────────────────────────────────────

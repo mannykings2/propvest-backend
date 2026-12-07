@@ -153,8 +153,8 @@ func TestLedger_EndToEnd(t *testing.T) {
 	assert.Equal(t, unitPrice, ledgerSum(t, testDB.DB, "2200", &investor),
 		"principal lives in investment holdings")
 
-	// ── Withdrawal: reserve, then paid with the frozen 1% fee ────────────────
-	const withdraw = int64(150000) // ₦1,500 → fee ₦15 (1,500 kobo)
+	// ── Withdrawal: reserve, then paid with the frozen 0.5% fee ──────────────
+	const withdraw = int64(150000) // ₦1,500 → fee ₦7.50 (750 kobo)
 	wd, err := walletSvc.InitiateWithdrawal(ctx, investor, dto.WithdrawRequest{
 		Amount:        withdraw,
 		BankCode:      "044",
@@ -163,7 +163,8 @@ func TestLedger_EndToEnd(t *testing.T) {
 	})
 	require.NoError(t, err, "withdrawal initiation must succeed")
 
-	// Fee frozen at initiation: 1% of ₦1,500 = ₦15.
+	// Fee frozen at initiation: 0.5% of ₦1,500 = ₦7.50 (migration 000037
+	// moved the withdrawal rule from 100bp/₦2,000 to 50bp/₦5,000).
 	var frozen struct {
 		Fee int64
 		Net int64
@@ -172,8 +173,8 @@ func TestLedger_EndToEnd(t *testing.T) {
 		`SELECT fee_kobo AS fee, net_kobo AS net FROM wallet_transactions WHERE id = ?`, wd.ID).
 		Scan(&frozen).Error)
 	feeKobo, netKobo := frozen.Fee, frozen.Net
-	assert.Equal(t, int64(1500), feeKobo, "1% of ₦1,500")
-	assert.Equal(t, withdraw-1500, netKobo, "net payout = gross − fee")
+	assert.Equal(t, int64(750), feeKobo, "0.5% of ₦1,500")
+	assert.Equal(t, withdraw-750, netKobo, "net payout = gross − fee")
 
 	// Reserving moves the money into the withdrawal reserve (2100).
 	assert.Equal(t, withdraw, ledgerSum(t, testDB.DB, "2100", &investor),
@@ -185,8 +186,8 @@ func TestLedger_EndToEnd(t *testing.T) {
 
 	assert.Equal(t, int64(0), ledgerSum(t, testDB.DB, "2100", &investor),
 		"reserve is emptied once the payout settles")
-	assert.Equal(t, int64(1500), ledgerSum(t, testDB.DB, "3000", nil),
-		"the 1% fee lands in transaction-fee revenue")
+	assert.Equal(t, int64(750), ledgerSum(t, testDB.DB, "3000", nil),
+		"the 0.5% fee lands in transaction-fee revenue")
 	assert.Equal(t, deposit*2-unitPrice-withdraw, ledgerSum(t, testDB.DB, "2010", &investor),
 		"wallet account drops by the gross withdrawal")
 
@@ -202,8 +203,8 @@ func TestLedger_EndToEnd(t *testing.T) {
 
 	swept, err := ledgerSvc.SweepFees(ctx)
 	require.NoError(t, err, "fee sweep must run")
-	assert.Equal(t, int64(1500), swept, "exactly the earned fee is swept to operating cash")
-	assert.Equal(t, int64(1500), ledgerSum(t, testDB.DB, "1000", nil),
+	assert.Equal(t, int64(750), swept, "exactly the earned fee is swept to operating cash")
+	assert.Equal(t, int64(750), ledgerSum(t, testDB.DB, "1000", nil),
 		"operating cash holds the swept fee")
 
 	// A second sweep has nothing left to move — the sweep is idempotent.

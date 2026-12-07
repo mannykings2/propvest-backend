@@ -35,12 +35,8 @@ type quoteLedger struct {
 	rule models.FeeRule
 }
 
-func (l *quoteLedger) OffplanFeeKobo(_ context.Context, downKobo int64) (int64, error) {
-	return feeFromRule(l.rule, downKobo), nil
-}
-
-func (l *quoteLedger) FeeRule(_ context.Context, _ string) (models.FeeRule, bool, error) {
-	return l.rule, true, nil
+func (l *quoteLedger) OffplanFeeKobo(_ context.Context, downKobo int64) (int64, models.FeeRule, error) {
+	return feeFromRule(l.rule, downKobo), l.rule, nil
 }
 
 func (l *quoteLedger) Investment(_ context.Context, _ *gorm.DB, _ uuid.UUID, _ *uuid.UUID, _ int64, _ string) error {

@@ -9,32 +9,26 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/datatypes"
-	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
 
 // setupNotificationTestDB creates an in-memory SQLite database for testing.
 func setupNotificationTestDB(t *testing.T) *gorm.DB {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	require.NoError(t, err, "failed to open test database")
-
-	// Run migrations
-	err = db.AutoMigrate(
+	db := newSQLiteTestDB(t)
+	migrateTestSchema(t, db,
 		&models.User{},
 		&models.Notification{},
 	)
-	require.NoError(t, err, "failed to migrate test database")
-
 	return db
 }
 
 // createTestNotificationUser creates a test user.
 func createTestNotificationUser(db *gorm.DB, email string) *models.User {
 	user := &models.User{
-		UserCode:     "TEST001",
+		UserCode:     "TEST-" + uuid.NewString()[:8],
 		FullName:     "Test User",
 		Email:        email,
-		Phone:        "+2348012345678",
+		Phone:        "+234" + uuid.NewString()[:8],
 		PasswordHash: "hashedpassword",
 		Role:         "user",
 	}

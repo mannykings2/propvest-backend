@@ -74,10 +74,9 @@ func NewOffplanService(
 // from offplan_plans, so the plan data the UI shows and the plan data the
 // schedule is generated from are the same row.
 type planJSON struct {
-	ID     string  `json:"id"`
-	Label  string  `json:"label"`
-	Months int     `json:"months"`
-	Rate   float64 `json:"rate"`
+	ID     string `json:"id"`
+	Label  string `json:"label"`
+	Months int    `json:"months"`
 }
 
 // plansResponse renders a project's plans in the frontend's shape.
@@ -88,7 +87,6 @@ func plansResponse(plans []models.OffplanPlan) (json.RawMessage, error) {
 			ID:     p.PlanID,
 			Label:  p.Label,
 			Months: p.Months,
-			Rate:   p.RatePct,
 		})
 	}
 	return json.Marshal(entries)
@@ -176,6 +174,9 @@ type offplanPricing struct {
 	FeeKobo     int64
 	BalanceKobo int64
 	Plan        models.OffplanPlan
+	// FeeRule is the row FeeKobo came from. Subscribe freezes it into the
+	// snapshot, so it is read once here instead of being looked up again.
+	FeeRule models.FeeRule
 }
 
 // priceFor resolves the finish type's price, the project's down-payment
@@ -203,7 +204,7 @@ func (s *offplanService) priceFor(ctx context.Context, project *models.OffplanPr
 	// the admin-configured rule on the DOWN PAYMENT (never the unit price), so
 	// neither number is hard-coded here.
 	downKobo := priceKobo * int64(project.DownPct) / 100
-	feeKobo, err := s.ledger.OffplanFeeKobo(ctx, downKobo)
+	feeKobo, feeRule, err := s.ledger.OffplanFeeKobo(ctx, downKobo)
 	if err != nil {
 		logger.FromContext(ctx).Error("off-plan fee rule missing", "error", err)
 		return nil, apperrors.ErrInternalServer
@@ -215,6 +216,7 @@ func (s *offplanService) priceFor(ctx context.Context, project *models.OffplanPr
 		FeeKobo:     feeKobo,
 		BalanceKobo: priceKobo - downKobo,
 		Plan:        *plan,
+		FeeRule:     feeRule,
 	}, nil
 }
 
@@ -327,11 +329,7 @@ func (s *offplanService) Subscribe(ctx context.Context, userID, projectID uuid.U
 	priceKobo, downKobo, feeKobo, plan := pricing.PriceKobo, pricing.DownKobo, pricing.FeeKobo, pricing.Plan
 	// The snapshot records the rule that was actually applied, not the rate the
 	// code expected: an admin edit must never rewrite a signed contract.
-	feeRule, _, rerr := s.ledger.FeeRule(ctx, models.FeeRuleOffplan)
-	if rerr != nil {
-		logger.FromContext(ctx).Error("off-plan fee rule unreadable", "error", rerr)
-		return nil, apperrors.ErrInternalServer
-	}
+	feeRule := pricing.FeeRule
 	totalDebit := downKobo + feeKobo
 
 	// P1: the payment schedule. Display only — nothing is collected yet, so
@@ -363,7 +361,6 @@ func (s *offplanService) Subscribe(ctx context.Context, userID, projectID uuid.U
 			PlanID:    plan.PlanID,
 			Months:    plan.Months,
 			GraceDays: plan.GraceDays,
-			RatePct:   plan.RatePct,
 		},
 		DownPayment: downKobo,
 		Fee: offplanTermsFee{
@@ -642,10 +639,9 @@ type offplanTerms struct {
 }
 
 type offplanTermsPlan struct {
-	PlanID    string  `json:"plan_id"`
-	Months    int     `json:"months"`
-	GraceDays int     `json:"grace_days"`
-	RatePct   float64 `json:"rate_pct"`
+	PlanID    string `json:"plan_id"`
+	Months    int    `json:"months"`
+	GraceDays int    `json:"grace_days"`
 }
 
 // offplanTermsFee records the exact fee rule row that produced the charge, so a

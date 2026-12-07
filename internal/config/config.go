@@ -99,6 +99,28 @@ type Config struct {
 	PaystackWebhookSecret string `mapstructure:"PAYSTACK_WEBHOOK_SECRET"`
 	PaymentProvider       string `mapstructure:"PAYMENT_PROVIDER"` // "mock" or "paystack"
 
+	// ── Crypto deposits (Sepolia test mode) ──────────────────────
+	// Testnet only by design: Validate() refuses to boot with crypto enabled in
+	// production, and the network is pinned to sepolia, so nothing reachable
+	// from here can move real money. See docs/CRYPTO_PAYMENTS_SEPOLIA_PLAN.md.
+	CryptoEnabled             bool   `mapstructure:"CRYPTO_ENABLED"`
+	CryptoNetwork             string `mapstructure:"CRYPTO_NETWORK"`
+	CryptoChainID             int64  `mapstructure:"CRYPTO_CHAIN_ID"`
+	CryptoRPCURL              string `mapstructure:"CRYPTO_RPC_URL"`
+	CryptoAsset               string `mapstructure:"CRYPTO_ASSET"`
+	CryptoTokenContract       string `mapstructure:"CRYPTO_TOKEN_CONTRACT"`
+	CryptoConfirmations       int    `mapstructure:"CRYPTO_CONFIRMATIONS"`
+	CryptoKoboPerUSDC         int64  `mapstructure:"CRYPTO_KOBO_PER_USDC"`
+	CryptoMinDepositUSDC      int64  `mapstructure:"CRYPTO_MIN_DEPOSIT_USDC"`
+	CryptoMaxDepositUSDC      int64  `mapstructure:"CRYPTO_MAX_DEPOSIT_USDC"`
+	CryptoScanIntervalSeconds int    `mapstructure:"CRYPTO_SCAN_INTERVAL_SECONDS"`
+	CryptoScanLookbackBlocks  int64  `mapstructure:"CRYPTO_SCAN_LOOKBACK_BLOCKS"`
+	CryptoWebhookSecret       string `mapstructure:"CRYPTO_WEBHOOK_SECRET"`
+	// CryptoAddressSalt keys the deterministic per-user address derivation. No
+	// private key is stored; the salt only guarantees stable, non-colliding
+	// addresses per user.
+	CryptoAddressSalt string `mapstructure:"CRYPTO_ADDRESS_SALT"`
+
 	// KYC_ENCRYPTION_KEY encrypts BVN/NIN at rest (AES-256-GCM, Phase 6.1).
 	// Any non-empty passphrase works (SHA-256'd to the key); production boot
 	// requires it, development falls back to a fixed local key.
@@ -239,6 +261,21 @@ func setDefaults() {
 	viper.SetDefault("MAX_DEPOSIT_AMOUNT", 1000000000)    // ₦10,000,000
 	viper.SetDefault("MIN_INVESTMENT_AMOUNT", 100000)     // ₦1,000
 	viper.SetDefault("MAX_INVESTMENT_AMOUNT", 5000000000) // ₦50,000,000
+
+	// Crypto deposits default to OFF: the watcher only runs when an operator
+	// explicitly opts in with a Sepolia RPC endpoint.
+	viper.SetDefault("CRYPTO_ENABLED", false)
+	viper.SetDefault("CRYPTO_NETWORK", "sepolia")
+	viper.SetDefault("CRYPTO_CHAIN_ID", 11155111)
+	viper.SetDefault("CRYPTO_ASSET", "USDC")
+	// Circle's test USDC on Sepolia (6 decimals).
+	viper.SetDefault("CRYPTO_TOKEN_CONTRACT", "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238")
+	viper.SetDefault("CRYPTO_CONFIRMATIONS", 3)
+	viper.SetDefault("CRYPTO_KOBO_PER_USDC", 100) // test peg: 1 test USDC = ₦1
+	viper.SetDefault("CRYPTO_MIN_DEPOSIT_USDC", 1)
+	viper.SetDefault("CRYPTO_MAX_DEPOSIT_USDC", 1000) // faucet-scale cap
+	viper.SetDefault("CRYPTO_SCAN_INTERVAL_SECONDS", 30)
+	viper.SetDefault("CRYPTO_SCAN_LOOKBACK_BLOCKS", 2000)
 }
 
 // Validate checks that required configuration is present and well-formed, and
@@ -325,6 +362,42 @@ func (c *Config) Validate() error {
 		// than silently degrade to plaintext PII.
 		if strings.TrimSpace(c.KYCEncryptionKey) == "" {
 			return fmt.Errorf("APP_ENV=production requires KYC_ENCRYPTION_KEY (encrypts BVN/NIN at rest)")
+		}
+	}
+
+	// ── Crypto deposits: testnet only, fail closed ─────────────────────────
+	if c.CryptoEnabled {
+		// Accepting crypto in production is a licensing question (CBN/ISA VASP
+		// rules), not a configuration one. Refusing to boot is the guard that
+		// keeps a testnet watcher from ever being pointed at real value.
+		if c.IsProduction() {
+			return fmt.Errorf("CRYPTO_ENABLED must stay false in production: the Sepolia watcher is test-mode only")
+		}
+		if strings.ToLower(strings.TrimSpace(c.CryptoNetwork)) != "sepolia" {
+			return fmt.Errorf("CRYPTO_NETWORK must be %q (got %q): only the Sepolia testnet is supported", "sepolia", c.CryptoNetwork)
+		}
+		if strings.TrimSpace(c.CryptoRPCURL) == "" {
+			return fmt.Errorf("CRYPTO_ENABLED requires CRYPTO_RPC_URL (a Sepolia JSON-RPC endpoint)")
+		}
+		if !strings.HasPrefix(c.CryptoTokenContract, "0x") || len(c.CryptoTokenContract) != 42 {
+			return fmt.Errorf("CRYPTO_TOKEN_CONTRACT must be a 0x-prefixed 20-byte address")
+		}
+		if c.CryptoConfirmations < 1 {
+			return fmt.Errorf("CRYPTO_CONFIRMATIONS must be at least 1")
+		}
+		if c.CryptoKoboPerUSDC <= 0 {
+			return fmt.Errorf("CRYPTO_KOBO_PER_USDC must be positive (the test peg)")
+		}
+		if c.CryptoMaxDepositUSDC <= 0 {
+			return fmt.Errorf("CRYPTO_MAX_DEPOSIT_USDC must be positive")
+		}
+		if c.CryptoScanIntervalSeconds < 5 {
+			return fmt.Errorf("CRYPTO_SCAN_INTERVAL_SECONDS must be at least 5")
+		}
+		// Without a salt every deployment would derive different addresses for
+		// the same user, so a lost address row would strand that user's funds.
+		if len(strings.TrimSpace(c.CryptoAddressSalt)) < 16 {
+			return fmt.Errorf("CRYPTO_ENABLED requires CRYPTO_ADDRESS_SALT of at least 16 characters")
 		}
 	}
 
@@ -436,6 +509,21 @@ func bindEnvironmentVariables() {
 		"MAX_DEPOSIT_AMOUNT",
 		"MIN_WITHDRAWAL_AMOUNT",
 		"MAX_WITHDRAWAL_AMOUNT",
+
+		"CRYPTO_ENABLED",
+		"CRYPTO_NETWORK",
+		"CRYPTO_CHAIN_ID",
+		"CRYPTO_RPC_URL",
+		"CRYPTO_ASSET",
+		"CRYPTO_TOKEN_CONTRACT",
+		"CRYPTO_CONFIRMATIONS",
+		"CRYPTO_KOBO_PER_USDC",
+		"CRYPTO_MIN_DEPOSIT_USDC",
+		"CRYPTO_MAX_DEPOSIT_USDC",
+		"CRYPTO_SCAN_INTERVAL_SECONDS",
+		"CRYPTO_SCAN_LOOKBACK_BLOCKS",
+		"CRYPTO_WEBHOOK_SECRET",
+		"CRYPTO_ADDRESS_SALT",
 	}
 
 	for _, key := range keys {

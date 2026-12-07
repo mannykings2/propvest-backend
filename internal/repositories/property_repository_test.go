@@ -9,24 +9,18 @@ import (
 	"github.com/mannykings2/propvest-backend/internal/models"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
 
 // setupPropertyTestDB creates an in-memory SQLite database for testing.
 func setupPropertyTestDB(t *testing.T) *gorm.DB {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	require.NoError(t, err, "failed to open test database")
-
-	// Run migrations
-	err = db.AutoMigrate(
+	db := newSQLiteTestDB(t)
+	migrateTestSchema(t, db,
 		&models.Property{},
 		&models.PropertyImage{},
 		&models.PropertyDocument{},
 		&models.PropertyStatusHistory{},
 	)
-	require.NoError(t, err, "failed to migrate test database")
-
 	return db
 }
 
@@ -37,7 +31,7 @@ func createTestProperty(status string) *models.Property {
 	
 	return &models.Property{
 		Title:                  "Test Property",
-		Slug:                   "test-property",
+		Slug:                   "test-property-" + uuid.NewString()[:8],
 		Description:            "Test description",
 		PropertyType:           "residential",
 		Status:                 status,

@@ -9,7 +9,6 @@ import (
 	"github.com/mannykings2/propvest-backend/internal/models"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
 
@@ -18,13 +17,13 @@ import (
 // Note: FOR UPDATE SKIP LOCKED is PostgreSQL-specific and cannot be fully
 // tested with SQLite. Those tests are marked with comments.
 func setupTestDB(t *testing.T) *gorm.DB {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	require.NoError(t, err, "failed to open test database")
+	db := newSQLiteTestDB(t)
+	// AuditLog lives here too: audit_repository_test.go uses this helper.
+	migrateTestSchema(t, db, &models.OutboxEvent{}, &models.AuditLog{})
 
-	// Run migrations
-	err = db.AutoMigrate(&models.OutboxEvent{})
-	require.NoError(t, err, "failed to migrate test database")
-
+	// Migration 000023 enforces one idempotency key per actor with a partial
+	// unique index; AutoMigrate only reads model tags, so recreate it here.
+	require.NoError(t, db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS uq_audit_logs_actor_idempotency ON audit_logs(actor_id, idempotency_key) WHERE idempotency_key IS NOT NULL`).Error)
 	return db
 }
 

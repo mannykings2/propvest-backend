@@ -65,6 +65,7 @@ func RegisterRoutes(
 	adminFinanceHandler *handlers.AdminFinanceHandler,
 	adminRiskHandler *handlers.AdminRiskHandler,
 	offplanHandler *handlers.OffplanHandler,
+	cryptoHandler *handlers.CryptoHandler,
 	supportHandler *handlers.SupportHandler,
 	adminSupportHandler *handlers.AdminSupportHandler,
 	privacyHandler *handlers.PrivacyHandler,
@@ -233,6 +234,12 @@ func RegisterRoutes(
 			// Locked transaction + single ledger row; rejects when earnings are
 			// insufficient.
 			authenticated.POST("/transfer-earnings", walletHandler.TransferEarnings)
+
+			// Crypto (Sepolia test mode) deposit routes.
+			// GET  /api/v1/wallet/crypto/address  — the user's receive address + peg
+			// GET  /api/v1/wallet/crypto/deposits — the user's deposit history
+			authenticated.GET("/crypto/address", cryptoHandler.GetAddress)
+			authenticated.GET("/crypto/deposits", cryptoHandler.ListDeposits)
 		}
 
 		// Public routes (no authentication required)
@@ -619,6 +626,11 @@ func RegisterRoutes(
 		//
 		// PUBLIC endpoint - security via signature verification.
 		webhooks.POST("/paystack/transfer", walletHandler.HandleTransferWebhook)
+
+		// POST /api/v1/webhooks/crypto
+		// Optional indexer nudge (Alchemy/QuickNode). The payload is NEVER trusted;
+		// the handler just schedules a rescan. Re-verification reads the chain.
+		webhooks.POST("/crypto", cryptoHandler.Webhook)
 	}
 
 	// ───────────────────────────────────────────────────────────────────────────
@@ -716,6 +728,10 @@ func RegisterRoutes(
 
 		adminFinance.GET("/reconciliation", adminFinanceHandler.ListReconciliation)
 		adminFinance.POST("/reconciliation/run", adminFinanceHandler.RunReconciliation)
+
+		// Crypto deposits (Sepolia test mode) admin queue.
+		adminFinance.GET("/crypto/deposits", cryptoHandler.ListAll)
+		adminFinance.POST("/crypto/rescan", cryptoHandler.Rescan)
 	}
 
 	// Admin Privacy surface (Phase 9.5/9.6): consent evidence, suppression

@@ -19,6 +19,7 @@ import (
 	"github.com/mannykings2/propvest-backend/internal/mailer"
 	"github.com/mannykings2/propvest-backend/internal/middleware"
 	"github.com/mannykings2/propvest-backend/internal/payments"
+	cryptopay "github.com/mannykings2/propvest-backend/internal/payments/crypto"
 	"github.com/mannykings2/propvest-backend/internal/queue"
 	"github.com/mannykings2/propvest-backend/internal/realtime"
 	"github.com/mannykings2/propvest-backend/internal/repositories"
@@ -264,6 +265,13 @@ func main() {
 	// Off-plan handler (Phase 2, Workstream B)
 	offplanHandler := handlers.NewOffplanHandler(offplanService)
 
+	// Crypto deposits (Sepolia test mode). Only wired when CRYPTO_ENABLED is
+	// true; the service reports disabled otherwise, so routes still resolve.
+	cryptoRepo := repositories.NewCryptoRepository(database.DB)
+	cryptoClient := cryptopay.NewClient(cfg.CryptoRPCURL)
+	cryptoService := services.NewCryptoService(cfg, database.DB, cryptoRepo, walletRepo, ledgerService, cryptoClient)
+	cryptoHandler := handlers.NewCryptoHandler(cryptoService)
+
 	// Support tickets (Phase 4.2): one service powers both the user-facing
 	// conversation and the staff/admin queue (RBAC gated at the route).
 	supportRepo := repositories.NewSupportRepository(database.DB)
@@ -341,7 +349,7 @@ func main() {
 	r.GET("/health/ready", readinessHandler)
 
 	apiV1 := r.Group("/api/v1")
-	v1.RegisterRoutes(apiV1, authHandler, userHandler, walletHandler, propertyHandler, developerHandler, adminReviewHandler, investmentHandler, notificationHandler, adminMessagingHandler, adminDashboardHandler, adminUserHandler, adminFinancialHandler, adminReportsHandler, adminHealthHandler, adminFinanceHandler, adminRiskHandler, offplanHandler, supportHandler, adminSupportHandler, privacyHandler, adminPrivacyHandler, userRepo, cfg, readinessHandler)
+	v1.RegisterRoutes(apiV1, authHandler, userHandler, walletHandler, propertyHandler, developerHandler, adminReviewHandler, investmentHandler, notificationHandler, adminMessagingHandler, adminDashboardHandler, adminUserHandler, adminFinancialHandler, adminReportsHandler, adminHealthHandler, adminFinanceHandler, adminRiskHandler, offplanHandler, cryptoHandler, supportHandler, adminSupportHandler, privacyHandler, adminPrivacyHandler, userRepo, cfg, readinessHandler)
 
 	// 9. START THE API PROCESS'S REALTIME CONSUMER.
 	// The worker (and webhook path) publish "realtime notification" messages to

@@ -34,8 +34,9 @@ CREATE TABLE IF NOT EXISTS offplan_plans (
     label       VARCHAR(60) NOT NULL,
     months      INT NOT NULL,
     grace_days  INT NOT NULL DEFAULT 0,
-    -- rate_pct mirrors the frontend's `plans[].rate`. Display and reporting
-    -- only: no journal posts against it.
+    -- rate_pct is the rate the nested `plans` JSONB used to carry. Nothing
+    -- charges or displays it: the only reader left is down.sql, which rebuilds
+    -- that JSONB from this column. Dropping it would make the rollback lossy.
     rate_pct    NUMERIC(6,2) NOT NULL DEFAULT 0,
     is_active   BOOLEAN NOT NULL DEFAULT TRUE,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),

@@ -139,6 +139,11 @@ type PropertyService interface {
 	// ToggleDocumentVisibility changes document public/private status.
 	// Allows admins to show/hide documents from public view.
 	ToggleDocumentVisibility(ctx context.Context, adminID uuid.UUID, propertyID uuid.UUID, documentID uuid.UUID, isPublic bool) error
+
+	// DocumentTypes reports the distinct document types attached to a property,
+	// so a caller can check a listing is complete before sending it to review
+	// without loading the documents themselves.
+	DocumentTypes(ctx context.Context, propertyID uuid.UUID) ([]string, error)
 }
 
 // propertyService is the concrete implementation.
@@ -1106,6 +1111,28 @@ func (s *propertyService) UploadDocument(ctx context.Context, adminID uuid.UUID,
 		FileURL:    document.URL,
 		Message:    "Document uploaded successfully",
 	}, nil
+}
+
+// DocumentTypes reports the distinct document types attached to a property.
+// Private documents count: the wizard's evidence is private by design, so a
+// public-only read would report every listing as incomplete.
+func (s *propertyService) DocumentTypes(ctx context.Context, propertyID uuid.UUID) ([]string, error) {
+	documents, err := s.documentRepo.FindByPropertyID(ctx, propertyID, false)
+	if err != nil {
+		logger.Error("failed to load property document types", "error", err, "property_id", propertyID)
+		return nil, errors.ErrInternalServer
+	}
+
+	seen := make(map[string]bool, len(documents))
+	types := make([]string, 0, len(documents))
+	for _, document := range documents {
+		if seen[document.DocumentType] {
+			continue
+		}
+		seen[document.DocumentType] = true
+		types = append(types, document.DocumentType)
+	}
+	return types, nil
 }
 
 // DeleteDocument removes a property document.

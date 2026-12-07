@@ -41,8 +41,8 @@ type DeveloperService interface {
 	CreateProperty(ctx context.Context, userID uuid.UUID, req dto.CreatePropertyRequest) (*dto.PropertyCreatedResponse, error)
 
 	// SubmitForReview moves a draft (or a listing returned for changes) into the
-	// review queue. Requires a verified organisation and a move the lifecycle
-	// table allows.
+	// review queue. Requires a verified organisation, a move the lifecycle table
+	// allows, and the wizard's three required documents attached.
 	SubmitForReview(ctx context.Context, userID uuid.UUID, propertyID uuid.UUID, req dto.SubmitForReviewRequest) (*dto.PropertyAdminResponse, error)
 
 	// UpdateProperty corrects a listing the developer owns while it is still
@@ -221,6 +221,37 @@ func (s *developerService) CreateProperty(ctx context.Context, userID uuid.UUID,
 	return created, nil
 }
 
+// requiredDocuments are the wizard's three mandatory uploads. They are the
+// evidence a reviewer cannot decide without, so submit names whatever is
+// missing instead of sending the listing into a queue that can only refuse it.
+var requiredDocuments = []struct{ Type, Label string }{
+	{Type: "title_document", Label: "title document"},
+	{Type: "survey_plan", Label: "survey plan"},
+	{Type: "building_approval", Label: "building approval"},
+}
+
+// missingRequiredDocuments returns the labels of the required uploads this
+// listing does not have yet, in the order the wizard asks for them.
+func (s *developerService) missingRequiredDocuments(ctx context.Context, propertyID uuid.UUID) ([]string, error) {
+	uploaded, err := s.propertyService.DocumentTypes(ctx, propertyID)
+	if err != nil {
+		return nil, err
+	}
+
+	have := make(map[string]bool, len(uploaded))
+	for _, documentType := range uploaded {
+		have[documentType] = true
+	}
+
+	var missing []string
+	for _, required := range requiredDocuments {
+		if !have[required.Type] {
+			missing = append(missing, required.Label)
+		}
+	}
+	return missing, nil
+}
+
 // SubmitForReview moves a listing into the review queue.
 func (s *developerService) SubmitForReview(ctx context.Context, userID uuid.UUID, propertyID uuid.UUID, req dto.SubmitForReviewRequest) (*dto.PropertyAdminResponse, error) {
 	developer, err := s.submitter(ctx, userID)
@@ -238,6 +269,20 @@ func (s *developerService) SubmitForReview(ctx context.Context, userID uuid.UUID
 	// queue cannot disagree about what is reviewable.
 	if err := property.ValidateMove(models.PropertyStatusSubmitted); err != nil {
 		return nil, errors.NewAppError(err.Error(), "conflict")
+	}
+
+	// The wizard's three documents are what the reviewer decides on; accepting a
+	// submission without them would spend a review cycle to say so.
+	missing, err := s.missingRequiredDocuments(ctx, propertyID)
+	if err != nil {
+		return nil, err
+	}
+	if len(missing) > 0 {
+		return nil, errors.WrapError(
+			errors.ErrValidationFailed,
+			"cannot submit for review: missing required documents: "+strings.Join(missing, ", "),
+			"validation_error",
+		)
 	}
 
 	fromStatus := property.Status

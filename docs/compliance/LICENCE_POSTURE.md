@@ -95,7 +95,7 @@ the assessment and pack are this deliverable.
 
 | # | Question | Owner | Status |
 |---|---|---|---|
-| L1 | Does the wallet need an MMO licence, or is a processor/trust arrangement sufficient? | Founders + CBN counsel | **Open — blocks go-live** |
+| L1 | Does the wallet need an MMO licence, or is a processor/trust arrangement sufficient? | Founders + CBN counsel | **Open — blocks go-live.** Planned resolution: remove customer top-ups so no balance is customer-funded and only platform-owed credits remain — see [DIRECT_PAYMENTS_PLAN.md](../DIRECT_PAYMENTS_PLAN.md) |
 | L2 | Is the pooled real-estate product a CIS/REIS requiring SEC registration? | Founders + SEC counsel | **Open — blocks fee launch** |
 | L3 | PropVest = NFIU reporting entity? goAML onboarding | Compliance Officer | Registration doc drafted (Phase 8) |
 | L4 | DPO/DCMI classification under GAID | DPO-designate | Assessment drafted ([DPO_ASSESSMENT.md](DPO_ASSESSMENT.md)) |

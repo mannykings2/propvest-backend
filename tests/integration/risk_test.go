@@ -444,17 +444,22 @@ func TestRisk_CTRScanProducesIdempotentDatedRows(t *testing.T) {
 
 	userID, walletID := seedRiskUser(t, tdb, "risk.ctr@example.com")
 
-	// Yesterday: ₦6,000,000 in deposits → above the ₦5M individual threshold.
-	yesterday := time.Now().AddDate(0, 0, -1)
-	seedRiskTxn(t, tdb, walletID, userID, "deposit", 400000000, yesterday.Add(10*time.Hour), "")
-	seedRiskTxn(t, tdb, walletID, userID, "deposit", 200000000, yesterday.Add(12*time.Hour), "")
+	// Yesterday, anchored to the UTC civil day RunCTRScan windows on: it
+	// truncates the supplied day in UTC, so seeding at a fixed offset from the
+	// local clock would drift out of the window late in the day.
+	scanDay := time.Now().UTC().AddDate(0, 0, -1)
+	dayStart := time.Date(scanDay.Year(), scanDay.Month(), scanDay.Day(), 0, 0, 0, 0, time.UTC)
 
-	created, err := risk.RunCTRScan(ctx, yesterday)
+	// ₦6,000,000 in deposits → above the ₦5M individual threshold.
+	seedRiskTxn(t, tdb, walletID, userID, "deposit", 400000000, dayStart.Add(10*time.Hour), "")
+	seedRiskTxn(t, tdb, walletID, userID, "deposit", 200000000, dayStart.Add(12*time.Hour), "")
+
+	created, err := risk.RunCTRScan(ctx, scanDay)
 	require.NoError(t, err)
 	require.Equal(t, 1, created, "one CTR row per user per day")
 
 	// Hourly worker repeats the same scan → no second row.
-	created, err = risk.RunCTRScan(ctx, yesterday)
+	created, err = risk.RunCTRScan(ctx, scanDay)
 	require.NoError(t, err)
 	assert.Zero(t, created, "the scan is idempotent across hourly runs")
 

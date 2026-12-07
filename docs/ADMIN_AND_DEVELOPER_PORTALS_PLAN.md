@@ -114,7 +114,7 @@ Ordered by value per unit of work:
 | `GET /api/v1/developer/properties/:id` | own listing detail, with the status history a reviewer's reason lives in |
 | `POST /api/v1/developer/properties` | create a draft owned by the organisation |
 | `PATCH /api/v1/developer/properties/:id` | correct a draft or a listing returned for changes (no platform flags in the body) |
-| `POST /api/v1/developer/properties/:id/submit` | draft / changes_requested → submitted, with an optional note |
+| `POST /api/v1/developer/properties/:id/submit` | draft / changes_requested → submitted, with an optional note; refused — naming what is missing — until the title document, survey plan and building approval are attached |
 | `POST /api/v1/developer/properties/:id/withdraw` | submitted / changes_requested / rejected → draft, out of the review queue |
 | `POST /api/v1/developer/properties/:id/documents` | upload a private evidence file (title, survey plan, building approval…); no `is_public` field, and nothing may be added while the listing is queued |
 

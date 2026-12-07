@@ -19,6 +19,7 @@ import (
 	"github.com/mannykings2/propvest-backend/internal/mailer"
 	"github.com/mannykings2/propvest-backend/internal/models"
 	"github.com/mannykings2/propvest-backend/internal/payments"
+	cryptopay "github.com/mannykings2/propvest-backend/internal/payments/crypto"
 	"github.com/mannykings2/propvest-backend/internal/queue"
 	"github.com/mannykings2/propvest-backend/internal/repositories"
 	"github.com/mannykings2/propvest-backend/internal/services"
@@ -318,6 +319,15 @@ func main() {
 	defer stopRisk()
 
 	log.Info("✓ risk worker started (AML scan every 5m, CTR scan hourly)")
+
+	// Sepolia crypto deposit watcher — only when explicitly enabled.
+	if cfg.CryptoEnabled {
+		cryptoRepo := repositories.NewCryptoRepository(db)
+		cryptoService := services.NewCryptoService(cfg, db, cryptoRepo, walletRepo, ledgerService, cryptopay.NewClient(cfg.CryptoRPCURL))
+		stopCrypto := startCryptoWatcher(ctx, cfg, cryptoService)
+		defer stopCrypto()
+		log.Info("✓ crypto watcher started (Sepolia test mode)")
+	}
 
 	// ═══════════════════════════════════════════════════════════════════════
 	// STEP 12: Wait for Shutdown Signal

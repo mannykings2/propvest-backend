@@ -121,8 +121,10 @@ func (OffplanSubscription) TableName() string {
 // (OffplanProject.DownPct), which is what the customer is shown and what the
 // subscription fee is a percentage of.
 //
-// RatePct mirrors the frontend's `plans[].rate` and is carried for display and
-// reporting only — nothing posts a journal against it.
+// RatePct is the rate the old nested `plans` JSONB carried. Nothing in the
+// product charges or displays it: interest was removed from the price screen,
+// so the only reader left is 000038's rollback, which rebuilds that JSONB from
+// this column.
 type OffplanPlan struct {
 	ID        uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
 	ProjectID uuid.UUID `gorm:"type:uuid;not null" json:"project_id"`

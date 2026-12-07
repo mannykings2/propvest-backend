@@ -253,14 +253,19 @@ func (s *adminHealthService) checkPostgreSQL(ctx context.Context) HealthCheck {
 	}
 }
 
-// checkRabbitMQ verifies RabbitMQ is configured (best effort).
+// checkRabbitMQ reports whether a broker is configured.
+//
+// An unset RABBITMQ_URL is a supported deployment, not a fault: the queue layer
+// is disabled by design and every event is delivered by the outbox dispatcher,
+// which the queue-health endpoint measures directly. Marking it "unhealthy"
+// dragged the whole system status — and the admin health panel — down to 503
+// for a configuration the platform is built to run without, so this is
+// reported as degraded (visible, but not a failure).
 func (s *adminHealthService) checkRabbitMQ(ctx context.Context) HealthCheck {
-	// We don't have direct RabbitMQ health check in current architecture
-	// Just check if RabbitMQ DSN is configured
 	if s.cfg.RabbitMQURL == "" {
 		return HealthCheck{
-			Status:  "unhealthy",
-			Message: "rabbitmq not configured",
+			Status:  "degraded",
+			Message: "rabbitmq not configured — events are delivered by the outbox dispatcher",
 		}
 	}
 
