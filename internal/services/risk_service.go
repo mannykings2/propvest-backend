@@ -1,176 +1,125 @@
 package services
 
 import (
-	"context"
-	"encoding/json"
-	"fmt"
-	"strings"
-	"time"
+"context"
+"encoding/json"
+"fmt"
+"strings"
+"time"
 
-	"github.com/google/uuid"
-	apperrors "github.com/mannykings2/propvest-backend/internal/errors"
-	"github.com/mannykings2/propvest-backend/internal/logger"
-	"github.com/mannykings2/propvest-backend/internal/models"
-	"github.com/mannykings2/propvest-backend/internal/repositories"
-	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
+"github.com/google/uuid"
+apperrors "github.com/mannykings2/propvest-backend/internal/errors"
+"github.com/mannykings2/propvest-backend/internal/logger"
+"github.com/mannykings2/propvest-backend/internal/models"
+"github.com/mannykings2/propvest-backend/internal/repositories"
+"gorm.io/gorm"
+"gorm.io/gorm/clause"
 )
 
-// ═══════════════════════════════════════════════════════════════════════════
-// RISK SERVICE (Phase 8 — AML, fraud monitoring & STR flow)
-//
-// Three jobs:
-//   1. BLOCKING rules — checked synchronously on the withdrawal path
-//      (CheckWithdrawalAllowed). A denial writes an alert so the queue shows
-//      why a user was refused, then returns ErrRiskBlocked.
-//   2. MONITORING rules — RunScan evaluates the pure functions in
-//      risk_rules.go over a 7-day transaction feed and files one LIVE alert
-//      per pattern window (dedupe via the partial unique index).
-//   3. The administrative surface — triage, rule toggles, screening records,
-//      STR drafts/filings and CTR scans. Every write is audited.
-//
-// Fail-open on rule-loading errors: a transient read failure must not freeze
-// withdrawals (the withdrawal's own DB transaction is the real gate). Every
-// such failure is logged at error level.
-// ═══════════════════════════════════════════════════════════════════════════
-
-// AlertQuery filters the triage queue.
 type AlertQuery struct {
-	UserID   *uuid.UUID
-	Status   string
-	Severity string
-	RuleCode string
-	Page     int
-	Limit    int
+UserID   *uuid.UUID
+Status   string
+Severity string
+RuleCode string
+Page     int
+Limit    int
 }
 
-// Actor is the admin on whose behalf an audited write happens.
 type Actor struct {
-	ID   uuid.UUID
-	Role string
+ID   uuid.UUID
+Role string
 }
 
-// AlertTriageInput is the PATCH /admin/risk/alerts/:id payload.
 type AlertTriageInput struct {
-	Status          *string `json:"status"`
-	AssigneeID      *string `json:"assignee_id"`
-	ResolutionNotes *string `json:"resolution_notes"`
+Status          *string `json:"status"`
+AssigneeID      *string `json:"assignee_id"`
+ResolutionNotes *string `json:"resolution_notes"`
 }
 
-// RuleUpdateInput is the PATCH /admin/risk/rules/:code payload. Both fields
-// optional: pass Enabled to toggle, Params to edit thresholds (or both).
 type RuleUpdateInput struct {
-	Enabled *bool           `json:"enabled"`
-	Params  json.RawMessage `json:"params"`
+Enabled *bool           `json:"enabled"`
+Params  json.RawMessage `json:"params"`
 }
 
-// STRUpdateInput is the PATCH /admin/risk/str/:id payload.
 type STRUpdateInput struct {
-	Narrative *string `json:"narrative"`
-	Status    *string `json:"status"` // draft | filed
-	GoAMLRef  *string `json:"goaml_ref"`
+Narrative *string `json:"narrative"`
+Status    *string `json:"status"`
+GoAMLRef  *string `json:"goaml_ref"`
 }
 
-// RiskScanResult reports what one monitoring pass did (admin "run scan now"
-// button and the worker's logs both consume it).
 type RiskScanResult struct {
-	FactsScanned int      `json:"facts_scanned"`
-	Created      int      `json:"created"`
-	Duplicates   int      `json:"duplicates"`
-	RulesRun     int      `json:"rules_run"`
-	Breaches     []string `json:"breaches,omitempty"` // human-readable hits
+FactsScanned int      `json:"facts_scanned"`
+Created      int      `json:"created"`
+Duplicates   int      `json:"duplicates"`
+RulesRun     int      `json:"rules_run"`
+Breaches     []string `json:"breaches,omitempty"`
 }
 
-// RiskService is the Phase 8 contract.
 type RiskService interface {
-	// EnsureRules fails boot when risk_rules is empty (migrations seed it) —
-	// silently running with zero rules would disable every control.
-	EnsureRules(ctx context.Context) error
-
-	// CheckWithdrawalAllowed runs every enabled BLOCKING rule plus the
-	// sync-evaluated name-mismatch alert. Returns apperrors.ErrRiskBlocked
-	// (or nil) — never partial data.
-	CheckWithdrawalAllowed(ctx context.Context, userID uuid.UUID, amountKobo int64, bankAccountName string) error
-
-	// RunScan evaluates every enabled MONITORING rule and files alerts.
-	RunScan(ctx context.Context) (RiskScanResult, error)
-	// RunCTRScan produces day's cash-threshold report rows (8.8), idempotent.
-	RunCTRScan(ctx context.Context, day time.Time) (int, error)
-
-	ListAlerts(ctx context.Context, q AlertQuery) ([]models.RiskAlert, int64, error)
-	GetAlert(ctx context.Context, id uuid.UUID) (*models.RiskAlert, error)
-	TriageAlert(ctx context.Context, actor Actor, id uuid.UUID, in AlertTriageInput) (*models.RiskAlert, error)
-	FlagUser(ctx context.Context, actor Actor, userID uuid.UUID, flag bool, reason string) error
-
-	ListRules(ctx context.Context) ([]models.RiskRule, error)
-	UpdateRule(ctx context.Context, actor Actor, code string, in RuleUpdateInput) (*models.RiskRule, error)
-
-	// RecordScreeningResult is the 8.3 hook behind the 6.3 attestation: it
-	// writes the screening_results row and, on a hit, flags the user and
-	// raises an ESCALATED alert with a drafted STR.
-	RecordScreeningResult(ctx context.Context, actor Actor, userID uuid.UUID, source, result, notes string) error
-	ListScreening(ctx context.Context, result string, page, limit int) ([]models.ScreeningResultRow, int64, error)
-	RescreenDue(ctx context.Context) ([]repositories.StaleScreening, error)
-
-	ListSTR(ctx context.Context, status string, page, limit int) ([]models.STRReport, int64, error)
-	UpdateSTR(ctx context.Context, actor Actor, id uuid.UUID, in STRUpdateInput) (*models.STRReport, error)
-
-	ListCTR(ctx context.Context, status string, page, limit int) ([]models.CTRReport, int64, error)
-	FileCTR(ctx context.Context, actor Actor, id uuid.UUID, notes string) error
+EnsureRules(ctx context.Context) error
+CheckWithdrawalAllowed(ctx context.Context, userID uuid.UUID, amountKobo int64, bankAccountName string) error
+RunScan(ctx context.Context) (RiskScanResult, error)
+RunCTRScan(ctx context.Context, day time.Time) (int, error)
+ListAlerts(ctx context.Context, q AlertQuery) ([]models.RiskAlert, int64, error)
+GetAlert(ctx context.Context, id uuid.UUID) (*models.RiskAlert, error)
+TriageAlert(ctx context.Context, actor Actor, id uuid.UUID, in AlertTriageInput) (*models.RiskAlert, error)
+FlagUser(ctx context.Context, actor Actor, userID uuid.UUID, flag bool, reason string) error
+ListRules(ctx context.Context) ([]models.RiskRule, error)
+UpdateRule(ctx context.Context, actor Actor, code string, in RuleUpdateInput) (*models.RiskRule, error)
+RecordScreeningResult(ctx context.Context, actor Actor, userID uuid.UUID, source, result, notes string) error
+ListScreening(ctx context.Context, result string, page, limit int) ([]models.ScreeningResultRow, int64, error)
+RescreenDue(ctx context.Context) ([]repositories.StaleScreening, error)
+ListSTR(ctx context.Context, status string, page, limit int) ([]models.STRReport, int64, error)
+UpdateSTR(ctx context.Context, actor Actor, id uuid.UUID, in STRUpdateInput) (*models.STRReport, error)
+ListCTR(ctx context.Context, status string, page, limit int) ([]models.CTRReport, int64, error)
+FileCTR(ctx context.Context, actor Actor, id uuid.UUID, notes string) error
 }
 
 type riskService struct {
-	riskRepo repositories.RiskRepository
-	userRepo repositories.UserRepository
-	auditSvc AuditService
-	db       *gorm.DB
+riskRepo repositories.RiskRepository
+userRepo repositories.UserRepository
+auditSvc AuditService
+db       *gorm.DB
 }
 
-// NewRiskService constructs the service.
 func NewRiskService(
-	riskRepo repositories.RiskRepository,
-	userRepo repositories.UserRepository,
-	auditSvc AuditService,
-	db *gorm.DB,
+riskRepo repositories.RiskRepository,
+userRepo repositories.UserRepository,
+auditSvc AuditService,
+db *gorm.DB,
 ) RiskService {
-	return &riskService{riskRepo: riskRepo, userRepo: userRepo, auditSvc: auditSvc, db: db}
+return &riskService{riskRepo: riskRepo, userRepo: userRepo, auditSvc: auditSvc, db: db}
 }
 
-// feedWindow is the widest monitoring window (the 7-day rules).
 const feedWindow = 7 * 24 * time.Hour
 
 func (s *riskService) EnsureRules(ctx context.Context) error {
-	// Seed first (idempotent, never overwrites admin edits), then verify: a
-	// rules table with zero rows would silently disable every control.
-	for _, seed := range riskRuleSeeds() {
-		row := seed
-		if err := s.db.WithContext(ctx).Clauses(clause.OnConflict{
-			Columns:   []clause.Column{{Name: "code"}},
-			DoNothing: true,
-		}).Create(&row).Error; err != nil {
-			return fmt.Errorf("risk: seed rule %s: %w", seed.Code, err)
-		}
-	}
-
-	rules, err := s.riskRepo.ListRules(ctx)
-	if err != nil {
-		return fmt.Errorf("risk: load rules: %w", err)
-	}
-	if len(rules) == 0 {
-		return fmt.Errorf("risk: risk_rules is empty after seeding — check migrations (000032)")
-	}
-	var blocking int
-	for _, r := range rules {
-		if r.Mode == models.RiskModeBlocking {
-			blocking++
-		}
-	}
-	logger.Info("risk rules ready", "total", len(rules), "blocking", blocking)
-	return nil
+for _, seed := range riskRuleSeeds() {
+row := seed
+if err := s.db.WithContext(ctx).Clauses(clause.OnConflict{
+Columns:   []clause.Column{{Name: "code"}},
+DoNothing: true,
+}).Create(&row).Error; err != nil {
+return fmt.Errorf("risk: seed rule %s: %w", seed.Code, err)
+}
 }
 
-// ── Blocking path (8.2) ────────────────────────────────────────────────────
-
+rules, err := s.riskRepo.ListRules(ctx)
+if err != nil {
+return fmt.Errorf("risk: load rules: %w", err)
+}
+if len(rules) == 0 {
+		return fmt.Errorf("risk: risk_rules is empty after seeding — check migrations (000032)")
+}
+var blocking int
+for _, r := range rules {
+if r.Mode == models.RiskModeBlocking {
+blocking++
+}
+}
+logger.Info("risk rules ready", "total", len(rules), "blocking", blocking)
+return nil
+}
 func (s *riskService) CheckWithdrawalAllowed(ctx context.Context, userID uuid.UUID, amountKobo int64, bankAccountName string) error {
 	rules, err := s.riskRepo.ListRules(ctx)
 	if err != nil {
@@ -184,8 +133,6 @@ func (s *riskService) CheckWithdrawalAllowed(ctx context.Context, userID uuid.UU
 		}
 	}
 
-	// Monitoring-evaluated here, synchronously, because the bank-verified
-	// name only exists at initiation: alert, but never block.
 	if rule, ok := enabled[models.RuleKYCNameMismatch]; ok && bankAccountName != "" {
 		user, uerr := s.userRepo.FindByID(ctx, userID)
 		if uerr == nil && user != nil && !accountNamesMatch(user.FullName, bankAccountName) {
@@ -973,3 +920,5 @@ func normalizePageLimit(page, limit int) (int, int) {
 	}
 	return page, limit
 }
+
+

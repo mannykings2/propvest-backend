@@ -15,81 +15,30 @@ import (
 	"github.com/mannykings2/propvest-backend/internal/models"
 )
 
-// LedgerService is the double-entry engine (Phase 7).
-//
-// ONE RULE: every naira has exactly one home. Every money mutation writes a
-// balanced journal — sum(debits) == sum(credits) — inside the SAME database
-// transaction as the wallet change it describes. The ledger is append-only:
-// the database rejects UPDATE/DELETE, so a correction is a reversing journal.
-//
-// Account model: postings go to per-user sub-ledger accounts (2010 wallets,
-// 2100 withdrawal reserve, 2020 earnings payable, 2200 holdings) so
-//
-//	sum(per-user entries) == sum(wallets columns)
-//
-// for every user, which is what the nightly reconciliation proves. 2000 is the
-// control total that reports the ring-fenced custody, never posted to directly.
+// LedgerService is the double-entry accounting engine.
 type LedgerService interface {
-	// EnsureChartOfAccounts seeds the ten accounts (idempotent) and loads the
-	// code→id map the posting path uses.
 	EnsureChartOfAccounts(ctx context.Context) error
-
-	// Post writes one balanced journal using the caller's transaction.
 	Post(ctx context.Context, tx *gorm.DB, lines ...LedgerLine) (uuid.UUID, error)
 
-	// Standard journals ------------------------------------------------------
-	// Deposit:        DR 1010 clearing / CR 2010 user wallet
 	Deposit(ctx context.Context, tx *gorm.DB, userID, walletTxnID uuid.UUID, amountKobo int64, ref string) error
-	// Withdrawal reserve: DR 2010 / CR 2100 (money leaves available, waits in reserve)
 	WithdrawalReserve(ctx context.Context, tx *gorm.DB, userID, walletTxnID uuid.UUID, amountKobo int64, ref string) error
-	// Withdrawal paid: DR 2100 gross / CR 1010 net / CR 3000 fee
 	WithdrawalPaid(ctx context.Context, tx *gorm.DB, userID, walletTxnID uuid.UUID, gross, fee int64, ref string) error
-	// Withdrawal released: DR 2100 / CR 2010 (provider failed, money goes back)
 	WithdrawalReleased(ctx context.Context, tx *gorm.DB, userID, walletTxnID uuid.UUID, amountKobo int64, ref string) error
-	// Invest/subscribe: DR 2010 user wallet / CR 2200 holdings
 	Investment(ctx context.Context, tx *gorm.DB, userID uuid.UUID, walletTxnID *uuid.UUID, amountKobo int64, ref string) error
-	// Investment refund: DR 2200 / CR 2010
 	InvestmentRefund(ctx context.Context, tx *gorm.DB, userID uuid.UUID, walletTxnID *uuid.UUID, amountKobo int64, ref string) error
-	// Earnings→main: DR 2020 / CR 2010
 	EarningsToMain(ctx context.Context, tx *gorm.DB, userID, walletTxnID uuid.UUID, amountKobo int64, ref string) error
-	// Distribution: DR 1010 / CR 4000, then DR 4000 / CR 2010 net + CR 3100 fee.
-	// Returns the performance fee charged (0 when the product has no rate).
 	Distribution(ctx context.Context, tx *gorm.DB, userID uuid.UUID, grossKobo int64, productCode *string, ref string) (feeKobo int64, err error)
 
-	// Fees -------------------------------------------------------------------
-	// WithdrawalFeeKobo = min(rate% × amount, cap) from fee_rules. Returns an
-	// error when no active transaction rule exists — charging without a rule
-	// is a bug, not a zero fee.
 	WithdrawalFeeKobo(ctx context.Context, amountKobo int64) (feeKobo, netKobo int64, err error)
-	// PerformanceFeeKobo = product rate (10–15%) of distributed profit. Never
-	// touches principal. Zero when no rate is configured for the product.
 	PerformanceFeeKobo(ctx context.Context, grossKobo int64, productCode *string) (feeKobo, netKobo int64, err error)
-	// OffplanFeeKobo = the configured subscription fee on an off-plan down
-	// payment (default 2%), plus the rule it came from. One read serves both
-	// the charge and the terms snapshot, so a snapshot cannot record a rule
-	// other than the one applied. Admin-editable, never hard-coded.
 	OffplanFeeKobo(ctx context.Context, downKobo int64) (feeKobo int64, rule models.FeeRule, err error)
-	// FeeRule exposes one active rule so a caller that freezes terms (an
-	// off-plan subscription's snapshot) records the rate it actually applied
-	// instead of a copy of the rate it expected.
 	FeeRule(ctx context.Context, code string) (rule models.FeeRule, found bool, err error)
 
-	// Trust checks ------------------------------------------------------------
-	// RunReconciliation executes the nightly checks (trial balance, sub-ledger
-	// mirrors, custody coverage, suspense) and stores the run.
 	RunReconciliation(ctx context.Context, kind string) (*models.ReconciliationRun, error)
-	// SweepFees moves earned fees (3000/3100) from clearing into the platform's
-	// operating cash: DR 1000 / CR 1010. The only legal path for user money to
-	// become platform money.
 	SweepFees(ctx context.Context) (sweptKobo int64, err error)
-
-	// BackfillFromWalletTransactions reconstructs journals for wallet history
-	// that predates the ledger (Phase 7.3). Idempotent: references already
-	// posted are skipped. Run automatically at boot while the ledger is empty.
 	BackfillFromWalletTransactions(ctx context.Context) (posted int64, err error)
 }
 
-// LedgerLine is one leg of a journal. Exactly one of Debit/Credit is set.
 type LedgerLine struct {
 	AccountCode string
 	UserID      *uuid.UUID
@@ -104,7 +53,7 @@ type ledgerService struct {
 	db *gorm.DB
 
 	mu       sync.RWMutex
-	accounts map[string]uuid.UUID // code → ledger_accounts.id
+	accounts map[string]uuid.UUID
 }
 
 // Fee rules are read from the table on every charge, deliberately without a
