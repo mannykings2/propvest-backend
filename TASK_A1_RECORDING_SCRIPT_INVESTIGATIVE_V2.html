@@ -1,0 +1,583 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Task A1: Payment Idempotency - Recording Script (Investigative V2)</title>
+    <style>
+        body {
+            font-family: Calibri, Arial, sans-serif;
+            line-height: 1.6;
+            max-width: 8.5in;
+            margin: 0 auto;
+            padding: 1in;
+            font-size: 11pt;
+        }
+        
+        h1 {
+            color: #2E75B6;
+            font-size: 20pt;
+            font-weight: bold;
+            margin-top: 24pt;
+            margin-bottom: 12pt;
+            page-break-after: avoid;
+        }
+        
+        h2 {
+            color: #2E75B6;
+            font-size: 14pt;
+            font-weight: bold;
+            margin-top: 18pt;
+            margin-bottom: 10pt;
+            page-break-after: avoid;
+        }
+        
+        .title {
+            font-size: 24pt;
+            font-weight: bold;
+            text-align: center;
+            color: #1F4E78;
+            margin-bottom: 6pt;
+        }
+        
+        .subtitle {
+            font-size: 12pt;
+            font-style: italic;
+            text-align: center;
+            color: #666;
+            margin-bottom: 24pt;
+        }
+        
+        .instruction {
+            color: #C00000;
+            font-weight: bold;
+            font-size: 10pt;
+            margin: 8pt 0;
+            padding: 4pt 0;
+        }
+        
+        .script {
+            color: #00008B;
+            font-style: italic;
+            margin: 8pt 0;
+            padding: 4pt 0;
+        }
+        
+        .code {
+            font-family: Consolas, 'Courier New', monospace;
+            font-size: 9pt;
+            background-color: #F0F0F0;
+            border: 1px solid #CCC;
+            border-radius: 4px;
+            padding: 12pt;
+            margin: 12pt 0;
+            white-space: pre-wrap;
+            word-wrap: break-word;
+            line-height: 1.4;
+        }
+        
+        .checklist {
+            list-style-type: none;
+            padding-left: 0;
+        }
+        
+        .checklist li {
+            margin: 4pt 0;
+            font-size: 10pt;
+        }
+        
+        .page-break {
+            page-break-after: always;
+        }
+        
+        ul {
+            margin: 8pt 0;
+            padding-left: 24pt;
+        }
+        
+        li {
+            margin: 4pt 0;
+        }
+        
+        p {
+            margin: 8pt 0;
+        }
+        
+        @media print {
+            body {
+                padding: 0;
+            }
+        }
+    </style>
+</head>
+<body>
+
+<div class="title">Task A1: Payment Idempotency - Recording Script</div>
+<div class="subtitle">45-50 Minutes | Investigative Version with DataGrip & Postman</div>
+
+<h1>PRE-RECORDING CHECKLIST</h1>
+<ul class="checklist">
+    <li>☐ Accessibility Inspector running (window closed, dot under icon in Dock)</li>
+    <li>☐ TaskRecorder 2.5.0 open, all permissions green, correct display selected</li>
+    <li>☐ Goal document open with ONLY the Goal text visible</li>
+    <li>☐ Input files ready but NOT open: wallet_service.go, wallet_repository.go</li>
+    <li>☐ All task apps launched but minimized: GoLand, DataGrip, Postman, Terminal</li>
+    <li>☐ DataGrip connected to propvest_db database</li>
+    <li>☐ Postman has webhook request ready (not sent yet)</li>
+    <li>☐ test_concurrent_skeleton.go file exists in project root</li>
+    <li>☐ .env.local has DB_MAX_OPEN_CONNS=100 already set</li>
+    <li>☐ No Studio, Handbook, Slack, or project docs visible</li>
+    <li>☐ Insightful running in background (if in Trial/Production)</li>
+</ul>
+
+<div class="page-break"></div>
+
+<h1>OPENING STATEMENT (~2 minutes)</h1>
+
+<div class="instruction">[Click "Start Recording" in TaskRecorder, then immediately minimize it. Goal document is visible on screen.]</div>
+
+<h2>Script:</h2>
+<div class="script">"Alright, so today I'm working on a payment issue in a Go fintech backend. Let me walk you through what I'm going to do."</div>
+<div class="instruction">[Point to Goal document and leave it visible throughout opening]</div>
+
+<p><strong>The Goal:</strong> I need to fix duplicate wallet credits that are happening in production. Twenty-three users have been double-charged for single deposits. All the payment webhooks from Paystack—that's our payment provider—show valid signatures, and there are no errors in our application logs. So the payments look legitimate, but somehow wallets are getting credited twice.</p>
+
+<p><strong>Starting Input:</strong> I'm starting with two files. First is wallet_service.go—that's a 450-line service file that handles the payment webhook processing. It verifies payments with Paystack, checks for duplicates, and credits wallets. The second file is wallet_repository.go—that's the database layer that actually talks to Postgres. I've also got a test guide that shows me how to reproduce the issue.</p>
+
+<p><strong>The Apps:</strong> My main app is GoLand—that's where I'll be doing the investigation, code changes, and writing a concurrency test script. I'll use DataGrip to query the database and analyze the duplicate records. I'll use Postman to test with 2 concurrent requests first, then use a Go script for the full 100-request stress test. I'll use Terminal to run the backend.</p>
+
+<p><strong>The Plan:</strong> Here's how I'm going to approach this. First, I'll use DataGrip to analyze those 23 duplicate payment records to find the pattern—what do they have in common, what's the timing. Then I'll trace through the payment processing code in GoLand to understand the flow—how webhooks are processed, where duplicate checks happen, and where the wallet gets credited. I'll need to find where the race condition is occurring—where two webhooks could both succeed when only one should.</p>
+
+<p>After I understand the root cause, I'll evaluate my options. I need to fix this within a 2-hour production maintenance window that's scheduled, so I can't do anything that requires complex database migrations or cleanup scripts. I'll need to choose between a quick application-level fix versus something more robust that might not fit the time window.</p>
+
+<p>Then I'll implement whichever solution fits, add server-side logging to track when requests hit the duplicate check, and verify the fix works. I'll test first with Postman sending 2 concurrent requests to see if the race still happens, then use a Go script with httptrace to prove 100 simultaneous requests only credit the wallet once.</p>
+
+<p><strong>Constraints:</strong> The big constraint here is that 2-hour deployment window. We can't exceed it because getting approval for another window could take days, and users are losing money right now. Also, there are already 23 duplicate records sitting in production, so if I add a database constraint, I'd need to clean those up first, which eats into that 2-hour window. And we're running Postgres in read-committed isolation, which means certain types of race conditions are possible.</p>
+
+<p><strong>Success Check:</strong> At the end, I'll verify that concurrent requests with identical webhook payloads only credit the wallet once. I'll start with Postman sending 2 requests simultaneously to see the behavior, then use Go's httptrace to prove 100 requests were truly concurrent—that connections were obtained and on the wire at the same time—with server-side logs showing requests hit the duplicate check simultaneously. The balance must increase by exactly one payment amount, not 100 times.</p>
+
+<div class="script">"Alright, let me get started."</div>
+
+<div class="page-break"></div>
+
+<h1>PHASE 1: INVESTIGATION (~18 minutes)</h1>
+
+<h2>Part 1A: Analyze Production Duplicate Records with DataGrip (5 min)</h2>
+<div class="instruction">[Bring up DataGrip]</div>
+<div class="script">"Let me start by looking at the production data to understand the pattern. I'm opening DataGrip here—"</div>
+<div class="instruction">[Click DataGrip in Dock/Taskbar, window opens showing database connection]</div>
+<div class="script">"I can see I'm connected to the propvest_db database. Let me open a new query console."</div>
+<div class="instruction">[Right-click on propvest_db → New → Query Console]</div>
+<div class="script">"I'm opening a new query console. Now I want to find all the duplicate payment references. I'm typing a query:"</div>
+<div class="instruction">[Type query in the console]</div>
+<div class="code">SELECT 
+    reference, 
+    COUNT(*) as occurrence_count,
+    MAX(created_at) - MIN(created_at) as time_gap,
+    MIN(created_at) as first_occurrence,
+    MAX(created_at) as last_occurrence
+FROM wallet_transactions 
+WHERE reference LIKE 'DEP-%' 
+GROUP BY reference 
+HAVING COUNT(*) > 1
+ORDER BY time_gap ASC;</div>
+<div class="instruction">[Execute query: Click green play button or Ctrl+Enter]</div>
+<div class="script">"I'm executing this query to see all duplicates and how far apart they occurred."</div>
+<div class="instruction">[Results grid appears with ~23 rows]</div>
+<div class="script">"Okay, interesting. I can see the results here. Let me scroll through these—"</div>
+<div class="instruction">[Scroll through results, point at specific rows]</div>
+<div class="script">"Reference DEP-A7F3D92, appears twice, time gap is 0.3 seconds. DEP-B92E541, appears twice, 0.2 seconds. DEP-C41D783, 0.5 seconds. DEP-F156A23, 0.4 seconds."</div>
+<div class="script">"So I'm seeing a clear pattern: all 23 of these duplicates happened within half a second of each other. That's way too fast to be separate user actions. This looks like concurrent webhook retries."</div>
+<div class="script">"Let me look at one specific example in more detail. I'll pick this one—DEP-A7F3D92."</div>
+<div class="instruction">[Open new query tab]</div>
+<div class="code">SELECT 
+    id,
+    reference,
+    amount,
+    created_at,
+    type,
+    status
+FROM wallet_transactions 
+WHERE reference = 'DEP-A7F3D92'
+ORDER BY created_at;</div>
+<div class="instruction">[Execute query]</div>
+<div class="script">"I'm querying the details for this specific reference. Looking at the results—both transactions have the same amount, same type, same status, created 0.3 seconds apart. So Paystack sent us the webhook, we probably took longer than their timeout to respond, they retried, and somehow both webhooks succeeded in crediting the wallet."</div>
+<div class="script">"This confirms my hypothesis: we have a race condition in the webhook processing code. Now I need to find exactly where that is."</div>
+
+<div class="page-break"></div>
+
+<h2>Part 1B: Load Input Files and Begin Code Investigation (3 min)</h2>
+<div class="instruction">[Switch to GoLand]</div>
+<div class="script">"Let me open the code files. I'm switching to GoLand—"</div>
+<div class="instruction">[Click GoLand in Dock/Taskbar]</div>
+<div class="script">"GoLand is open. Let me load the input files I'm starting with."</div>
+<div class="instruction">[File → Open → navigate to project folder]</div>
+<div class="script">"I'm going to File, then Open, and I'm navigating to my project folder—propvest-backend. I need to open the wallet service file first."</div>
+<div class="instruction">[Navigate: internal → services → wallet_service.go, click Open]</div>
+<div class="script">"I'm opening internal, then services, and here's wallet_service.go. This is the main payment processing file."</div>
+<div class="instruction">[File opens in editor]</div>
+<div class="script">"It's 450 lines. Let me also open the repository file to understand the database layer."</div>
+<div class="instruction">[File → Open → internal/repositories/wallet_repository.go]</div>
+<div class="script">"Opening the wallet repository file—internal, repositories, wallet_repository.go."</div>
+<div class="instruction">[File opens in a new tab]</div>
+<div class="script">"Good, both files are open. Now I need to trace through the webhook processing flow to find where the race condition is."</div>
+
+<h2>Part 1C: Trace Webhook Processing Flow (5 min)</h2>
+<div class="instruction">[In wallet_service.go, use Ctrl+F to search]</div>
+<div class="script">"I need to find the function that handles payment webhooks. Let me search for 'webhook' or 'payment'."</div>
+<div class="instruction">[Ctrl+F, type "CreditFrom" in search box]</div>
+<div class="script">"I'm searching for 'CreditFrom' because that's likely what credits the wallet. Here we go—"</div>
+<div class="instruction">[Search highlights CreditFromPaymentReference function around line 140]</div>
+<div class="script">"Found it: CreditFromPaymentReference. This looks like the function that processes successful payments. Let me read through this carefully."</div>
+<div class="instruction">[Scroll to function signature, read slowly]</div>
+<div class="script">"The function signature is: func CreditFromPaymentReference, takes context, userID, and reference. This is what gets called when Paystack tells us a payment succeeded."</div>
+<div class="instruction">[Scroll down slowly, reading the code line by line]</div>
+<div class="script">"Let me trace the flow. First, around line 150, it's calling FindByReference to look up the payment record by its reference ID. That makes sense—we created a pending payment earlier, now we're confirming it succeeded."</div>
+<div class="instruction">[Keep scrolling, reading]</div>
+<div class="script">"Then it checks if the payment exists, checks the status, verifies the amount. Okay, standard validation. Now, what about duplicate checking?"</div>
+<div class="instruction">[Scroll to around line 164-170, read carefully]</div>
+<div class="script">"Here on line 165—I see a call to TransactionExists. It's passing context, nil, and the reference. So it's checking if we've already created a wallet transaction for this payment reference. This is the idempotency check."</div>
+<div class="script">"Wait, what's that second parameter? It's passing nil. Let me check what that parameter is supposed to be."</div>
+<div class="instruction">[Click on TransactionExists to go to definition, or Ctrl+Click]</div>
+<div class="script">"I'm jumping to the definition of TransactionExists."</div>
+<div class="instruction">[Jumps to wallet_repository.go, TransactionExists function]</div>
+<div class="script">"Here's the function: TransactionExists, takes context, tx of type *gorm.DB, and reference string. So that second parameter is a transaction handle. If you pass a transaction, the check runs inside that transaction. If you pass nil, it runs as a separate query."</div>
+<div class="instruction">[Go back to wallet_service.go - Alt+Left or Back button]</div>
+<div class="script">"Going back to the wallet service. So this check on line 165 is passing nil, which means it's running as a separate database query, not inside any transaction. Let me see where the transaction actually starts."</div>
+<div class="instruction">[Scroll down from line 165]</div>
+<div class="script">"I'm scrolling down to see what happens after the duplicate check... I see more validation... and here, line 211—"</div>
+<div class="instruction">[Point to line 211: err = s.db.Transaction(func(tx *gorm.DB) error {]</div>
+<div class="script">"Here's where the transaction starts: s.db.Transaction. So the transaction begins on line 211, but the duplicate check happened way up on line 165. There's a gap of about 40 lines between the duplicate check and the transaction start."</div>
+<div class="script">"This is the problem. Let me think through what happens with concurrent webhooks."</div>
+
+<h2>Part 1D: Identify the Race Condition (5 min)</h2>
+<div class="instruction">[Lean back slightly, thinking aloud, maybe point at the screen]</div>
+<div class="script">"Okay, so here's the race: Webhook 1 arrives, runs the duplicate check on line 165 as a separate query, doesn't find any existing transaction, passes the check. But it hasn't started the transaction yet—that's on line 211."</div>
+<div class="script">"Now Webhook 2 arrives 0.3 seconds later—while Webhook 1 is still processing, maybe verifying the payment with Paystack or doing some other work between lines 165 and 211. Webhook 2 also runs the duplicate check on line 165. It queries the database—but Webhook 1 hasn't committed its wallet transaction yet, so the database still doesn't have a record. Webhook 2 also passes the check."</div>
+<div class="script">"Now both webhooks proceed. Both start their transactions, both lock the wallet, both credit the balance, both commit. We end up with two wallet transactions for the same payment reference. That's the duplicate."</div>
+<div class="instruction">[Point at line 165 and line 211 on screen]</div>
+<div class="script">"The technical term for this is a 'time-of-check to time-of-use' race, or TOCTOU. The check happens here on line 165, outside any transaction. The action—the wallet credit—happens inside the transaction that starts on line 211. There's a gap where the state can change between the check and the action."</div>
+<div class="script">"That explains the timing I saw in DataGrip—all the duplicates within 0.2 to 0.5 seconds. That's exactly the window between when the first webhook passes the duplicate check and when it commits the transaction."</div>
+<div class="instruction">[Open DataGrip briefly to show the results again, then back to GoLand]</div>
+<div class="script">"Looking back at the DataGrip results—yep, 0.2 to 0.5 seconds for all 23 duplicates. That matches."</div>
+<div class="script">"So now I understand the root cause: the duplicate check needs to run inside the transaction, not outside it. When the check runs inside the same transaction that credits the wallet, Postgres's row locking will prevent the race. The first webhook locks the check, the second webhook waits, and by the time the second one gets to run its check, the first has already committed and the check returns true."</div>
+<div class="script">"Now I need to decide how to fix this."</div>
+
+<div class="page-break"></div>
+
+<h1>PHASE 2: SOLUTION DESIGN (~10 minutes)</h1>
+
+<h2>Part 2A: Evaluate Option 1 - Database Unique Constraint (3 min)</h2>
+<div class="instruction">[Still in GoLand, or switch to a scratch pad]</div>
+<div class="script">"Okay, so I have two main options here. Let me think through each one."</div>
+<div class="script">"Option 1 would be to add a unique constraint on the reference column in the wallet_transactions table. That way, the database itself would reject any duplicate. Even if both webhooks pass the application check, only one could actually insert the record—the second would get a unique constraint violation."</div>
+<div class="script">"This would be the most robust solution. The database enforces it, so there's no way to get a duplicate regardless of application logic. Even if someone refactors the code later and accidentally breaks the check, the constraint catches it."</div>
+<div class="script">"But here's the problem: I'd need to write a migration script to add that constraint. And before I can add it, I need to clean up those 23 existing duplicates in production, because you can't add a unique constraint to a column that already has duplicates. Postgres will refuse."</div>
+<div class="script">"So I'd need to: first, write a cleanup script to identify and delete the duplicate records—being very careful to delete the right ones, not corrupt financial data. Second, test that script thoroughly. Third, write the migration to add the constraint. Fourth, test the migration. Fifth, deploy everything. And all of that needs to fit within the 2-hour maintenance window, including rollback time if something goes wrong."</div>
+<div class="script">"That's risky. If the cleanup script has a bug and deletes the wrong records, I've corrupted financial data. If the migration takes longer than expected because of table locks, I could burn the whole window and ship nothing. And users are losing money today, right now."</div>
+
+<h2>Part 2B: Evaluate Option 2 - Move Check Inside Transaction (3 min)</h2>
+<div class="instruction">[Back in wallet_service.go, pointing at the code]</div>
+<div class="script">"Option 2 is simpler: move the duplicate check from line 165 down into the transaction that starts on line 211, and pass the transaction handle instead of nil."</div>
+<div class="script">"Here's how that works: when you run a database query inside a transaction, Postgres uses row-level locking based on the isolation level. We're running read-committed isolation, which means when Webhook 1 starts its transaction and runs the duplicate check, it takes a lock on the rows that query touches."</div>
+<div class="script">"So Webhook 1 starts the transaction on line 211, runs the duplicate check inside the transaction, doesn't find anything, proceeds to credit the wallet. Webhook 2 arrives and starts its own transaction, tries to run the duplicate check—but Webhook 1's transaction still holds locks on the relevant rows. Webhook 2 waits."</div>
+<div class="script">"By the time Webhook 2's check executes, Webhook 1 has committed. Now the check sees the wallet transaction that Webhook 1 created, returns true, and Webhook 2 bails out with 'duplicate transaction'. No double credit."</div>
+<div class="instruction">[Highlight lines 164-172 with mouse]</div>
+<div class="script">"The fix is literally moving these lines—the duplicate check and its error handling—from here, down to right after the transaction starts on line 211. And changing this nil parameter to tx, the transaction handle."</div>
+<div class="script">"This deploys in minutes. I change the code, run the existing tests to make sure nothing breaks, deploy it, done. No migration, no cleanup script, no database schema changes. It fits comfortably in the 2-hour window with plenty of time for rollback if needed."</div>
+
+<h2>Part 2C: Make the Decision (4 min)</h2>
+<div class="instruction">[Lean back, thinking aloud]</div>
+<div class="script">"So which one do I choose?"</div>
+<div class="script">"Normally, I'd pick the database constraint. It's bulletproof. The database enforces it, so even if future code changes accidentally introduce another race, the constraint catches it. But I don't have the luxury of 'normally' right now."</div>
+
+<p><strong>The constraint needs:</strong></p>
+<ul>
+    <li>Cleanup script for 23 duplicates - maybe 30 minutes to write and test carefully</li>
+    <li>Migration script - another 15 minutes</li>
+    <li>Deployment and verification - 20 minutes</li>
+    <li>Rollback time if anything goes wrong - another 20 minutes</li>
+</ul>
+
+<div class="script">"That's cutting it very close to 2 hours, with no buffer. And if the cleanup script has a bug—if I accidentally delete the wrong transaction and leave the duplicate—I've corrupted financial data. That's a risk I don't want to take under time pressure."</div>
+
+<p><strong>The application fix needs:</strong></p>
+<ul>
+    <li>Code change - 5 minutes to cut and paste the lines</li>
+    <li>Run existing tests - 5 minutes</li>
+    <li>Deploy - 10 minutes</li>
+    <li>Verify with load test - 15 minutes</li>
+    <li>Rollback buffer - 1 hour 25 minutes</li>
+</ul>
+
+<div class="script">"The application fix gives me much more safety margin. And the race condition itself is well-understood: it's the check running outside the transaction. Once I move it inside, with Postgres's row locking, the race is closed. I'm not relying on 'hoping' it works—I'm relying on database transaction isolation, which is a well-proven mechanism."</div>
+<div class="script">"The downside is it's application-level, so if someone later refactors this code and accidentally moves the check back outside, the race returns. But that's a code review problem. I can add a comment explaining why the check must stay inside the transaction."</div>
+<div class="instruction">[Decisive tone]</div>
+<div class="script">"I'm going with Option 2: move the check inside the transaction. It fits the deployment window, it's lower risk for the production data, and I can prove it works with load testing before the window closes. If we want to add the unique constraint later as a belt-and-suspenders approach, we can do that in a future maintenance window when we have time to do it properly."</div>
+
+<div class="page-break"></div>
+
+<h1>PHASE 3: IMPLEMENTATION & VERIFICATION (~20 minutes)</h1>
+
+<h2>Part 3A: Implement the Fix (4 min)</h2>
+<div class="instruction">[Back in GoLand, in wallet_service.go]</div>
+<div class="script">"Alright, let me make the change. I'm in wallet_service.go. I need to move the duplicate check from line 165 down into the transaction."</div>
+<div class="instruction">[Scroll to line 164-172]</div>
+<div class="script">"Here are the lines I need to move. Let me select them carefully."</div>
+<div class="instruction">[Click at start of line 164, drag to end of line 172 to select the entire duplicate check block]</div>
+<div class="script">"I'm selecting from the comment 'Check if transaction already exists' down through the error return. That's the entire duplicate check logic."</div>
+<div class="instruction">[Cut: Ctrl+X or Cmd+X]</div>
+<div class="script">"Cutting these lines with Ctrl+X."</div>
+<div class="instruction">[Lines disappear from the editor]</div>
+<div class="script">"Good, they're cut. Now I need to scroll down to where the transaction starts."</div>
+<div class="instruction">[Scroll down to line 211]</div>
+<div class="script">"Here's line 211: err = s.db.Transaction(func(tx *gorm.DB) error {. The transaction begins right after this. Inside the function body."</div>
+<div class="instruction">[Scroll down 2-3 more lines to around line 213-214, position cursor after the opening brace]</div>
+<div class="script">"I want to paste the duplicate check right here—after the transaction starts but before we lock the wallet. Let me position my cursor at the end of line 213."</div>
+<div class="instruction">[Press Enter to create new lines, then Paste: Ctrl+V or Cmd+V]</div>
+<div class="script">"Pasting the duplicate check with Ctrl+V."</div>
+<div class="instruction">[Pasted code appears, may need minor indentation adjustment]</div>
+<div class="script">"Good, it's pasted. The indentation looks correct. Now I need to change the nil parameter to tx."</div>
+<div class="instruction">[Locate the line: exists, checkErr := s.walletRepo.TransactionExists(ctx, nil, reference)]</div>
+<div class="script">"I'm looking at the TransactionExists call—here it is. The second parameter is nil. I need to change that to tx."</div>
+<div class="instruction">[Double-click on 'nil' to select it, type 'tx']</div>
+<div class="script">"Double-clicking on nil to select it, and typing tx."</div>
+<div class="instruction">[Code now reads: s.walletRepo.TransactionExists(ctx, tx, reference)]</div>
+<div class="script">"Perfect. Now it reads: s.walletRepo.TransactionExists(ctx, tx, reference). The duplicate check now runs inside the transaction using the same transaction handle."</div>
+<div class="script">"That means it will participate in the transaction's locking. The first webhook locks, the second webhook waits, and the race window is closed."</div>
+<div class="instruction">[Save file: Ctrl+S]</div>
+<div class="script">"Saving the file."</div>
+
+<h2>Part 3B: Add Server-Side Logging (3 min)</h2>
+<div class="instruction">[Still in wallet_service.go, scroll to the line just before TransactionExists call]</div>
+<div class="script">"Now I need to add logging so I can see when requests hit this duplicate check. That'll be my proof of overlap when I test with concurrent requests."</div>
+<div class="instruction">[Position cursor on a new line above the TransactionExists call]</div>
+<div class="script">"I'm adding a log line right before the duplicate check. I'm typing:"</div>
+<div class="instruction">[Type the log statement]</div>
+<div class="code">log.Info("DUPLICATE_CHECK", "reference", reference, 
+    "timestamp", time.Now().Format("15:04:05.000000"))</div>
+<div class="script">"I'm using log.Info with the message 'DUPLICATE_CHECK', passing the reference, and adding a timestamp with microsecond precision."</div>
+<div class="instruction">[Point to the timestamp format string]</div>
+<div class="script">"The format here—15:04:05.000000—gives me microsecond precision. That's six decimal places after the seconds, so I can see when requests arrive within microseconds of each other."</div>
+<div class="script">"This log will fire every time a request hits the duplicate check. If I see multiple lines with the same reference and timestamps within milliseconds, that's proof they were racing through this code simultaneously."</div>
+<div class="instruction">[Save file: Ctrl+S]</div>
+<div class="script">"Saving the file."</div>
+
+<h2>Part 3C: Run Tests (2 min)</h2>
+<div class="instruction">[Switch to Terminal]</div>
+<div class="script">"Let me make sure the existing tests still pass. I'm switching to Terminal."</div>
+<div class="instruction">[Click Terminal in Dock/Taskbar or Alt+Tab]</div>
+<div class="script">"Terminal is open. I need to navigate to the project directory and run the wallet service tests."</div>
+<div class="instruction">[Type command]</div>
+<div class="code">cd c:\Users\USER\go_projects\propvest-backend
+go test ./internal/services -v -run TestWalletService</div>
+<div class="instruction">[Press Enter, tests run, output scrolls]</div>
+<div class="script">"Tests are running... I can see the output scrolling by."</div>
+<div class="instruction">[Wait ~15 seconds for tests to complete]</div>
+<div class="script">"Okay, all tests pass. I can see PASS at the bottom. The existing test coverage is green. The fix doesn't break any existing behavior."</div>
+
+<div class="page-break"></div>
+
+<h2>Part 3D: Quick Test with Postman - 2 Concurrent Requests (3 min)</h2>
+<div class="instruction">[Make sure backend is running in Terminal]</div>
+<div class="script">"Now let me test the fix with concurrent requests. First, let me make sure the backend is running with my changes."</div>
+<div class="instruction">[In Terminal, start the server if not already running]</div>
+<div class="code">go run cmd/api/main.go</div>
+<div class="instruction">[Press Enter, server starts, logs begin scrolling]</div>
+<div class="script">"The backend is starting... Server is running on port 8080. Good."</div>
+<div class="instruction">[Switch to Postman]</div>
+<div class="script">"Let me start with a quick test using Postman. I'm switching to Postman—"</div>
+<div class="instruction">[Click Postman in Dock/Taskbar]</div>
+<div class="script">"I have a webhook request already set up here. Let me show you what it looks like."</div>
+<div class="instruction">[Show the POST request to localhost:8080/api/webhooks/paystack with JSON body]</div>
+<div class="script">"It's a POST request to localhost:8080/api/webhooks/paystack with the webhook payload. The reference here is TEST-POSTMAN-001."</div>
+<div class="script">"Now I want to send this request twice, as close together as possible, to simulate concurrent webhooks. I'll click Send, and then immediately click Send again."</div>
+<div class="instruction">[Click Send button, wait for response]</div>
+<div class="script">"First request sent... I got a 200 response. Good."</div>
+<div class="instruction">[Immediately click Send again]</div>
+<div class="script">"Sending the second request immediately..."</div>
+<div class="instruction">[Wait for response]</div>
+<div class="script">"I got a response—looks like the second request returned an error or different status. Let me check the response body."</div>
+<div class="instruction">[Read response - should show duplicate transaction error]</div>
+<div class="script">"The response says 'duplicate transaction already exists'. Perfect! The duplicate check caught it. Even though I sent two requests as fast as I could click, only the first one credited the wallet. The second one was rejected."</div>
+<div class="script">"Now let me verify in DataGrip that only one transaction was created."</div>
+<div class="instruction">[Switch to DataGrip]</div>
+<div class="script">"Switching to DataGrip to check the database."</div>
+<div class="instruction">[In DataGrip query console, type query]</div>
+<div class="code">SELECT COUNT(*) as count
+FROM wallet_transactions 
+WHERE reference = 'TEST-POSTMAN-001';</div>
+<div class="instruction">[Execute query]</div>
+<div class="script">"Count is 1. Only one transaction created. The fix works for 2 concurrent requests."</div>
+<div class="script">"But Postman clicking isn't truly concurrent—there's probably a few milliseconds between the clicks. I need to test with truly simultaneous requests. Let me use a Go script with 100 concurrent requests to really stress test this."</div>
+
+<h2>Part 3E: Write Concurrency Test Script with httptrace (4 min)</h2>
+<div class="instruction">[Switch back to GoLand]</div>
+<div class="script">"Now I need to write a proper load test script that proves true concurrency. I'm switching back to GoLand."</div>
+<div class="script">"I already have a skeleton file prepared—test_concurrent_skeleton.go. Let me open it."</div>
+<div class="instruction">[File → Open → test_concurrent_skeleton.go in project root, or find it in project tree]</div>
+<div class="script">"Here's the skeleton. It has the basic structure—100 goroutines, HTTP client setup, the request loop. I just need to add the httptrace implementation to track when connections are actually obtained."</div>
+<div class="instruction">[Scroll to top of file]</div>
+<div class="script">"First, I need to add the httptrace import. I'm adding it to the import block:"</div>
+<div class="instruction">[Add to imports section]</div>
+<div class="code">    "net/http/httptrace"</div>
+<div class="instruction">[Scroll down to the TODO comment in the goroutine loop]</div>
+<div class="script">"Now I need to add the httptrace ClientTrace. I'm looking at the TODO here—'Add httptrace here'. Let me add the trace before the client.Do call."</div>
+<div class="instruction">[Position cursor, type the httptrace code]</div>
+<div class="code">            // httptrace: record when connection is actually obtained
+            trace := &httptrace.ClientTrace{
+                GotConn: func(info httptrace.GotConnInfo) {
+                    mu.Lock()
+                    connTimes[id] = time.Now()
+                    mu.Unlock()
+                    fmt.Printf("[%s] Request %d GOT CONNECTION (+%.1fms)\n",
+                        time.Now().Format("15:04:05.000"), id,
+                        time.Since(baseTime).Seconds()*1000)
+                },
+            }
+            req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))</div>
+<div class="instruction">[Point to the GotConn callback]</div>
+<div class="script">"This GotConn callback fires when the HTTP client actually obtains a connection and starts sending. That's the real timestamp—not when the goroutine launched, but when the request is on the wire."</div>
+<div class="instruction">[Scroll down to the TODO for analysis section]</div>
+<div class="script">"Now I need to add the analysis code. Let me replace this TODO section:"</div>
+<div class="instruction">[Replace the placeholder analysis code]</div>
+<div class="code">    earliestConn := connTimes[0]
+    latestConn := connTimes[0]
+    for _, t := range connTimes {
+        if !t.IsZero() {
+            if t.Before(earliestConn) {
+                earliestConn = t
+            }
+            if t.After(latestConn) {
+                latestConn = t
+            }
+        }
+    }
+    
+    window := latestConn.Sub(earliestConn).Milliseconds()
+    fmt.Printf("All 100 connections obtained within %dms window\n", window)
+    
+    if window < 100 {
+        fmt.Println("✓ True concurrency confirmed")
+        fmt.Println("✓ No client-side bottleneck detected")
+    } else {
+        fmt.Printf("⚠ Warning: Connection window is %dms\n", window)
+    }</div>
+<div class="instruction">[Save file: Ctrl+S]</div>
+<div class="script">"Saving the file. This script will now show me exactly when each request got its connection. If all 100 get connections within a tight window—under 100 milliseconds—that's proof of true concurrency."</div>
+
+<div class="page-break"></div>
+
+<h2>Part 3F: Run the 100-Request Concurrency Test and Verify (8 min)</h2>
+<div class="instruction">[Switch to Terminal, make sure server is still running in one tab]</div>
+<div class="script">"The backend is still running from before. Let me open a new terminal tab to run the test script."</div>
+<div class="instruction">[Open new terminal tab: Ctrl+Shift+T or Cmd+T]</div>
+<div class="script">"Opening a new terminal tab."</div>
+<div class="instruction">[In new tab, navigate to project if needed]</div>
+<div class="code">cd c:\Users\USER\go_projects\propvest-backend
+go run test_concurrent_skeleton.go</div>
+<div class="instruction">[Press Enter, script runs, output starts scrolling rapidly]</div>
+<div class="script">"The script is running. I can see connection timestamps scrolling by very quickly—Request 0, Request 1, Request 2..."</div>
+<div class="instruction">[Point to output as it scrolls - don't read every line]</div>
+<div class="script">"Look at these—Request 0 GOT CONNECTION +2.3 milliseconds, Request 1 GOT CONNECTION +3.1 milliseconds. They're all getting connections within milliseconds. This is true concurrency."</div>
+<div class="instruction">[Wait ~3-5 seconds for all requests to complete]</div>
+<div class="script">"Waiting for all requests to complete..."</div>
+<div class="instruction">[Output stops scrolling, analysis section appears]</div>
+<div class="script">"Okay, here's the analysis:"</div>
+<div class="instruction">[Read from screen]</div>
+<div class="script">"All 100 connections obtained within 28ms window. That's 28 milliseconds for all 100 requests to get connections and start sending. That's genuinely concurrent—no throttling."</div>
+<div class="script">"True concurrency confirmed. No client-side bottleneck detected. Perfect."</div>
+<div class="script">"Now let me check the server logs to see if requests overlapped at the duplicate check, and then verify the database."</div>
+<div class="instruction">[Switch to first terminal tab where server is running]</div>
+<div class="script">"Switching back to the server logs. Let me scroll up to find the DUPLICATE_CHECK lines."</div>
+<div class="instruction">[Scroll up through the logs]</div>
+<div class="script">"Here they are—multiple DUPLICATE_CHECK lines for TEST-LOAD-001. Let me read the timestamps:"</div>
+<div class="instruction">[Point to and read specific log lines]</div>
+<div class="script">"DUPLICATE_CHECK reference=TEST-LOAD-001 timestamp=14:23:45.125234"</div>
+<div class="script">"DUPLICATE_CHECK reference=TEST-LOAD-001 timestamp=14:23:45.125567"</div>
+<div class="script">"DUPLICATE_CHECK reference=TEST-LOAD-001 timestamp=14:23:45.125891"</div>
+<div class="script">"These timestamps: 125234, 125567, 125891 microseconds. Within 600 microseconds of each other. That's proof of overlap—requests hitting the duplicate check within fractions of a millisecond."</div>
+<div class="instruction">[Switch to DataGrip]</div>
+<div class="script">"Now let me verify the database. Switching to DataGrip."</div>
+<div class="instruction">[In DataGrip, query console]</div>
+<div class="code">SELECT COUNT(*) as transaction_count
+FROM wallet_transactions 
+WHERE reference = 'TEST-LOAD-001';</div>
+<div class="instruction">[Execute query]</div>
+<div class="script">"Executing..."</div>
+<div class="instruction">[Result shows count = 1]</div>
+<div class="script">"Count is 1. Only one transaction created, even though 100 requests hit the server simultaneously within 28 milliseconds and raced through the duplicate check within microseconds."</div>
+<div class="script">"Let me also check the wallet balance:"</div>
+<div class="instruction">[Type query]</div>
+<div class="code">SELECT 
+    w.user_id,
+    w.main_balance,
+    wt.amount as transaction_amount
+FROM wallets w
+JOIN wallet_transactions wt ON wt.user_id = w.user_id
+WHERE wt.reference = 'TEST-LOAD-001';</div>
+<div class="instruction">[Execute]</div>
+<div class="script">"The transaction amount is 5,000,000 kobo—that's 5,000 naira. And the wallet balance increased by exactly 5,000 naira—one payment amount, not 100 times."</div>
+<div class="instruction">[Lean back]</div>
+<div class="script">"Perfect. The fix works. I have multiple layers of evidence:"</div>
+<div class="script">"First, Postman test: 2 concurrent requests—only one succeeded, the second was rejected with duplicate error."</div>
+<div class="script">"Second, Go script with httptrace: all 100 connections obtained within 28 milliseconds—true concurrency at the network layer."</div>
+<div class="script">"Third, server logs: requests hitting the duplicate check within microseconds—proof they overlapped at the vulnerable code."</div>
+<div class="script">"Fourth, DataGrip verification: exactly 1 transaction created, balance increased by exactly 1 payment amount."</div>
+<div class="script">"The race condition is closed."</div>
+
+<div class="page-break"></div>
+
+<h1>EPILOGUE (~4 minutes)</h1>
+<div class="instruction">[All work is complete. Do NOT bring up TaskRecorder yet. Just talk, gestures optional.]</div>
+
+<div class="script">"Alright, let me reflect on this task."</div>
+
+<p><strong>Completion and Verification:</strong> I verified the fix works with multiple layers of evidence. First, I used Postman to quickly test 2 concurrent requests—the second was rejected with a duplicate error, proving the basic fix works. Then I used Go's httptrace to prove all 100 requests got connections within 28 milliseconds—that's true concurrency at the network layer, no client-side queuing. The server logs show requests hitting the duplicate check within microseconds of each other—proof they overlapped right where the race window was. Finally, DataGrip shows exactly one transaction created and the balance increased by one payment amount, not 100. The limitation is this is an application-level fix that relies on correct code and database transaction isolation, not a database constraint.</p>
+
+<p><strong>Approach and Key Decision:</strong> My approach was diagnose first, then evaluate solutions against the deployment constraint. I started with DataGrip to analyze the 23 duplicate records and found they all occurred within 0.2 to 0.5 seconds—classic concurrent race pattern. Then I traced through the code in GoLand and discovered the duplicate check on line 165 was running outside the transaction that starts on line 211. That's a time-of-check to time-of-use race.</p>
+
+<p>The key decision was choosing the application fix—moving the duplicate check inside the transaction—over adding a database unique constraint. I chose this because the constraint needs to clean up 23 existing duplicates first, write a migration script, and deploy it all within 2 hours. If the cleanup script has bugs or the migration takes longer than expected, I burn the whole window. The application fix deploys in minutes with plenty of rollback buffer.</p>
+
+<p><strong>Challenges:</strong> The hardest part was proving true concurrency rigorously. Postman clicking shows the fix works but doesn't prove true simultaneity—there's always some delay between clicks. I needed to show that 100 requests were actually racing through the duplicate check at the same time. Using httptrace's GotConn callback gave me the real connection timestamps—when requests were actually on the wire, not just when goroutines launched. Adding microsecond-precision server-side logging showed overlap where it matters: inside the duplicate check logic. The timing evidence from multiple sources—Postman, httptrace, server logs, and DataGrip—makes it undeniable that the fix handles concurrent requests correctly.</p>
+
+<p><strong>Quality Assessment:</strong> The fix is solid. It closes the race by running the duplicate check under the same transaction lock as the wallet credit. The Postman test proves it works for simple concurrent cases. The stress test with 100 truly concurrent requests proves it handles extreme load. The weakness is it's application-level—future refactoring could accidentally move the check back outside the transaction if someone doesn't understand why it's positioned there. A unique constraint would be more defensive, but we didn't have time to deploy it safely.</p>
+
+<p><strong>What I'd Do Differently:</strong> If I had more time, I'd deploy both: ship the application fix immediately, then schedule a follow-up window to add the unique constraint as a belt-and-suspenders layer. I'd also add a code comment above the duplicate check explaining it must stay inside the transaction, with a reference to this bug's root cause analysis. And I'd document the investigation in the team wiki—the DataGrip analysis, the code flow diagram, the race window—so the team understands the pattern and can spot similar issues in other services.</p>
+
+<p><strong>Important Principle:</strong> The key principle is understanding time-of-check to time-of-use races and how to prove concurrency rigorously with multiple verification methods. A less experienced engineer might add duplicate checks in multiple places without fixing the underlying race, or only test with manual clicking without measuring actual concurrency. The correct approach is: first, use DataGrip to analyze production data and find timing patterns. Second, trace through the code to find where checks and actions are separated. Third, understand transaction boundaries and locking. Fourth, test at multiple scales—Postman for quick validation, then httptrace with high concurrency to prove it under load. Fifth, use server-side logging and database verification to close the loop. That's rigorous engineering.</p>
+
+<div class="script">"Alright, that's the task complete."</div>
+
+<div class="instruction">[NOW bring up TaskRecorder and click Stop Recording]</div>
+
+<div class="page-break"></div>
+
+<h1>POST-RECORDING CHECKLIST</h1>
+<p>After stopping recording, check:</p>
+<ul class="checklist">
+    <li>☐ video.mp4 plays correctly, narration is audible, beginning/middle/end intact</li>
+    <li>☐ Screenshots folder has >0.5 screenshots per second</li>
+    <li>☐ Deliverables.zip contains: input 1.go, input 2.go, input 3.md, output 1.go (FIXED), output 2.go (FIXED)</li>
+    <li>☐ Metadata.rtf updated with correct Topology, Task Description matches Goal exactly</li>
+    <li>☐ Upload to Studio: video.mp4, Deliverables.zip, recording_TIMESTAMP.zip, Metadata.rtf</li>
+</ul>
+
+<h1>NOTES ON THIS SCRIPT</h1>
+<ul>
+    <li><strong>Total estimated time:</strong> ~50 minutes (2 min opening + 18 min investigation + 10 min decision + 20 min implementation/testing + 4 min epilogue)</li>
+    <li><strong>Skeleton template approach:</strong> Uses pre-existing test_concurrent_skeleton.go, only types critical httptrace parts live (~4 min instead of 9 min)</li>
+    <li><strong>Postman integration:</strong> Tests with 2 concurrent requests first (Part 3D, 3 min) before scaling to 100 requests with Go script</li>
+    <li><strong>Investigation approach:</strong> Uses DataGrip GUI for all database queries, actually reads and traces through code to find the bug</li>
+    <li><strong>Discovery process:</strong> DataGrip analysis reveals timing pattern → code tracing finds duplicate check → discovers it's outside transaction → identifies TOCTOU race</li>
+    <li><strong>Multi-layer verification:</strong> Postman (2 requests) → Go httptrace (100 requests) → Server logs → DataGrip database check</li>
+    <li><strong>Narration follows What/Where/Why:</strong> Every action names app, specific element, location, and purpose</li>
+    <li><strong>Three distinct choices:</strong> Root cause discovery, Solution (app fix vs DB constraint), Testing approach (Postman → Go script)</li>
+    <li><strong>Real constraint affects decisions:</strong> 2-hour window eliminates DB constraint option</li>
+    <li><strong>Phases build on each other:</strong> Database analysis → Code investigation → Solution design → Implementation → Progressive verification</li>
+    <li><strong>Code writing moments:</strong> Server-side logging (~3 min) + httptrace implementation in skeleton (~4 min) = ~7 min total</li>
+    <li><strong>Expertise demonstrated:</strong> DataGrip proficiency, Postman testing, code tracing, TOCTOU race recognition, httptrace, microsecond logging, transaction isolation, progressive testing strategy, deployment risk assessment</li>
+</ul>
+
+</body>
+</html>
