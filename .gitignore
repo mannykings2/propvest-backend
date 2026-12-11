@@ -3,7 +3,9 @@
 *.pem
 bin/
 tmp/
-.exe
+
+# Compiled executables
+*.exe
 
 # Local run artifacts (API/worker logs, coverage output) — never commit
 *_run.log
