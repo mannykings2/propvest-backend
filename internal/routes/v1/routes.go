@@ -608,6 +608,12 @@ func RegisterRoutes(
 		// Security relies on signature verification, not authentication.
 		webhooks.POST("/payment", walletHandler.HandleWebhook)
 
+		// POST /api/v1/webhooks/payment-test
+		// TEST-ONLY endpoint that bypasses signature verification
+		// WARNING: This should NEVER be exposed in production
+		// Used for race condition testing and demonstration purposes only
+		webhooks.POST("/payment-test", walletHandler.HandleWebhookTest)
+
 		// POST /api/v1/webhooks/paystack/transfer
 		// Called by Paystack when a transfer (withdrawal) succeeds or fails.
 		// Headers: X-Paystack-Signature

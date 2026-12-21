@@ -26,6 +26,7 @@ type WalletService interface {
 	GetWallet(ctx context.Context, userID uuid.UUID) (*dto.WalletResponse, error)
 	InitiateDeposit(ctx context.Context, userID uuid.UUID, amountKobo int64, idempotencyKey string) (*dto.DepositResponse, error)
 	CreditFromPaymentReference(ctx context.Context, reference string, rawPayload []byte) error
+	CreditFromPaymentReferenceTest(ctx context.Context, reference string, rawPayload []byte) error // TEST-ONLY
 	InitiateWithdrawal(ctx context.Context, userID uuid.UUID, req dto.WithdrawRequest) (*dto.TransactionResponse, error)
 	FinalizeWithdrawal(ctx context.Context, transactionID uuid.UUID, success bool, providerReference, failureReason string) error
 	GetWithdrawalByReference(ctx context.Context, reference string) (uuid.UUID, error)
@@ -215,6 +216,98 @@ func (s *walletService) CreditFromPaymentReference(ctx context.Context, referenc
 	}
 
 	_ = s.paymentRepo.MarkSuccess(ctx, reference, verify.Reference, datatypes.JSON(rawPayload))
+
+	if user, uerr := s.userRepo.FindByID(ctx, payment.UserID); uerr == nil {
+		if s.notifier != nil {
+			s.notifier.Notify(ctx, payment.UserID, models.NotificationDepositSuccess,
+				"Deposit successful",
+				fmt.Sprintf("Your wallet was credited with ₦%s.", formatKobo(payment.AmountKobo)),
+				map[string]any{"reference": reference, "amount_kobo": payment.AmountKobo})
+		}
+
+		if s.mq != nil {
+			_ = s.mq.Publish(ctx, queue.QueueDepositReceipt, queue.DepositReceiptMessage{
+				UserID:     payment.UserID.String(),
+				Email:      user.Email,
+				AmountKobo: payment.AmountKobo,
+				Reference:  reference,
+			})
+		}
+	}
+
+	return nil
+}
+
+// CreditFromPaymentReferenceTest is a TEST-ONLY method that bypasses external provider verification
+// WARNING: This should NEVER be used in production
+// This version has the BUG A1: check OUTSIDE transaction
+func (s *walletService) CreditFromPaymentReferenceTest(ctx context.Context, reference string, rawPayload []byte) error {
+	log := logger.FromContext(ctx)
+
+	payment, err := s.paymentRepo.FindByReference(ctx, reference)
+	if err != nil {
+		if repositories.IsErrRecordNotFound(err) {
+			log.Warn("webhook for unknown payment reference", "reference", reference)
+			return nil
+		}
+		return apperrors.ErrInternalServer
+	}
+
+	if payment.Status == models.PaymentStatusSuccess {
+		return nil
+	}
+
+	// TEST MODE: Skip provider verification, assume payment is successful
+
+	// BUG A1: Moved idempotency check OUTSIDE transaction - creates TOCTOU race
+	exists, checkErr := s.walletRepo.TransactionExists(ctx, nil, reference)
+	if checkErr != nil {
+		return checkErr
+	}
+	if exists {
+		return nil
+	}
+
+	err = s.db.Transaction(func(tx *gorm.DB) error {
+		wallet, werr := s.walletRepo.FindByUserIDForUpdate(ctx, payment.UserID, tx)
+		if werr != nil {
+			return werr
+		}
+
+		before := wallet.MainBalance
+		after := before + payment.AmountKobo
+
+		if uerr := tx.Model(&models.Wallet{}).
+			Where("id = ?", wallet.ID).
+			Update("main_balance", after).Error; uerr != nil {
+			return uerr
+		}
+
+		ledger := &models.WalletTransaction{
+			WalletID:          wallet.ID,
+			UserID:            payment.UserID,
+			Type:              "deposit",
+			Amount:            payment.AmountKobo,
+			BalanceBefore:     before,
+			BalanceAfter:      after,
+			Reference:         reference,
+			ExternalReference: &reference,
+			Description:       "Wallet deposit",
+			Status:            "completed",
+			Metadata:          datatypes.JSON(rawPayload),
+		}
+		if cerr := tx.Create(ledger).Error; cerr != nil {
+			return cerr
+		}
+
+		return s.ledger.Deposit(ctx, tx, payment.UserID, ledger.ID, payment.AmountKobo, reference)
+	})
+	if err != nil {
+		log.Error("failed to credit wallet in transaction", "reference", reference, "error", err)
+		return apperrors.ErrInternalServer
+	}
+
+	_ = s.paymentRepo.MarkSuccess(ctx, reference, reference, datatypes.JSON(rawPayload))
 
 	if user, uerr := s.userRepo.FindByID(ctx, payment.UserID); uerr == nil {
 		if s.notifier != nil {

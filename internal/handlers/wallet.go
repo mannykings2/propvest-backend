@@ -183,6 +183,42 @@ func (h *WalletHandler) HandleWebhook(c *gin.Context) {
 	response.Success(c, gin.H{"message": "Webhook processed successfully"})
 }
 
+// HandleWebhookTest is a TEST-ONLY endpoint that bypasses signature verification
+// WARNING: This should NEVER be exposed in production
+func (h *WalletHandler) HandleWebhookTest(c *gin.Context) {
+	body, err := io.ReadAll(c.Request.Body)
+	if err != nil {
+		response.Error(c, http.StatusBadRequest, "Failed to read request body")
+		return
+	}
+
+	var payload map[string]interface{}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		response.Error(c, http.StatusBadRequest, "Invalid JSON payload")
+		return
+	}
+
+	data, ok := payload["data"].(map[string]interface{})
+	if !ok {
+		response.Error(c, http.StatusBadRequest, "Invalid webhook payload structure")
+		return
+	}
+
+	reference, ok := data["reference"].(string)
+	if !ok || reference == "" {
+		response.Error(c, http.StatusBadRequest, "Missing payment reference in webhook")
+		return
+	}
+
+	// TEST MODE: bypass external provider verification
+	if err := h.walletService.CreditFromPaymentReferenceTest(c.Request.Context(), reference, body); err != nil {
+		h.handleError(c, err)
+		return
+	}
+
+	response.Success(c, gin.H{"message": "Webhook processed successfully"})
+}
+
 func (h *WalletHandler) ListBanks(c *gin.Context) {
 	banks := h.walletService.ListBanks()
 	response.Success(c, gin.H{"banks": banks})

@@ -82,9 +82,9 @@ Write-Host "With BUG:  $($buggyCount.Trim()) transactions created" -ForegroundCo
 Write-Host "With FIX:  $($fixedCount.Trim()) transaction created" -ForegroundColor Green
 
 if ($fixedCount.Trim() -eq "1") {
-    Write-Host "`n✓ FIX VERIFIED! Race condition eliminated." -ForegroundColor Green
+    Write-Host "`n[SUCCESS] FIX VERIFIED! Race condition eliminated." -ForegroundColor Green
 } else {
-    Write-Host "`n✗ Fix did not work as expected" -ForegroundColor Red
+    Write-Host "`n[FAILED] Fix did not work as expected" -ForegroundColor Red
 }
 
 Write-Host "`nTest complete! Original buggy version restored." -ForegroundColor Cyan
