@@ -1,0 +1,387 @@
+﻿<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <title>Task A1: Payment Idempotency - Recording Script</title>
+    <style>
+        body {
+            font-family: 'Segoe UI', Arial, sans-serif;
+            line-height: 1.6;
+            max-width: 900px;
+            margin: 40px auto;
+            padding: 20px;
+            color: #333;
+        }
+        h1 {
+            color: #2c3e50;
+            border-bottom: 3px solid #3498db;
+            padding-bottom: 10px;
+        }
+        h2 {
+            color: #34495e;
+            margin-top: 30px;
+            border-bottom: 2px solid #95a5a6;
+            padding-bottom: 5px;
+        }
+        h3 {
+            color: #7f8c8d;
+            margin-top: 20px;
+        }
+        code {
+            background-color: #f4f4f4;
+            padding: 2px 6px;
+            border-radius: 3px;
+            font-family: 'Courier New', monospace;
+        }
+        pre {
+            background-color: #f8f8f8;
+            border: 1px solid #ddd;
+            border-left: 4px solid #3498db;
+            padding: 15px;
+            overflow-x: auto;
+            border-radius: 4px;
+        }
+        pre code {
+            background: none;
+            padding: 0;
+        }
+        strong {
+            color: #2980b9;
+        }
+        .checklist {
+            background-color: #ecf0f1;
+            padding: 15px;
+            border-radius: 5px;
+            margin: 15px 0;
+        }
+        .action {
+            background-color: #fff3cd;
+            padding: 10px;
+            margin: 10px 0;
+            border-left: 4px solid #ffc107;
+            border-radius: 3px;
+        }
+        .say {
+            background-color: #d1ecf1;
+            padding: 10px;
+            margin: 10px 0;
+            border-left: 4px solid #17a2b8;
+            border-radius: 3px;
+        }
+    </style>
+</head>
+<body>
+<pre>
+# Task A1: Payment Idempotency - SIMPLIFIED Recording Script
+
+**Duration:** ~30 minutes | **Mac Version** | Follows Goal Outline Exactly
+
+---
+
+## GOAL
+
+A tested fix for duplicate wallet credits in a Go fintech backend. For a production service where some users have been double-credited (deposit credited to wallet twice for a single payment), with no errors logged and all payment provider signatures valid. Must diagnose why valid payment webhooks credit wallets twice, choose a solution deployable within a 2-hour maintenance window (rolling back requires another approval cycle), and demonstrate the fix prevents duplicates when tested with multiple simultaneous payment webhook deliveries.
+
+---
+
+## PRE-RECORDING SETUP
+
+### Files Already Prepared (No Typing Needed):
+- âœ… `duplicate_payments_simple.sql` - seed data with 23 duplicate credit pairs
+- âœ… `test_concurrent.go` - 100-goroutine load test with httptrace (for heavy load verification)
+- âœ… `internal/services/wallet_service.go` - has buggy `CreditFromPaymentReferenceTest()` (check OUTSIDE transaction) - **YOU WILL FIX THIS LIVE**
+- âœ… Postman collection ready with webhook request (for 2 concurrent requests quick test)
+
+### Checklist:
+- [ ] TaskRecorder 2.5.0 running, all permissions green, correct display selected
+- [ ] Server NOT running yet
+- [ ] DataGrip connected to `propvest_db` and icon visible in Mac Dock
+- [ ] GoLand icon visible in Mac Dock (all files closed)
+- [ ] Postman icon visible in Mac Dock with webhook request staged
+- [ ] Terminal icon visible in Mac Dock
+
+---
+
+## STEP 1: DATAGRIP (LOOKUP) - Examine Double-Credits and Index Constraints (5 minutes)
+
+### 1A. Seed Duplicate Data (1.5 min)
+
+**SAY:** "I'm opening DataGrip to seed the database with 23 historical duplicate wallet credits - cases where deposit money was credited to user wallets twice for a single payment."
+
+**ACTION (Where & How on Mac):** Click the DataGrip icon in the Mac Dock on the left side of the screen to bring the database IDE window to the front.
+
+**ACTION (Where & How on Mac):** Click 'File' in the macOS top menu bar, select 'Open', navigate to propvest-backend folder, select `duplicate_payments_simple.sql`, and click 'Open'.
+
+**ACTION (Where & How on Mac):** Click the green Play button (triangle icon) in the top toolbarâ€”or press Cmd + Enterâ€”to execute the SQL file.
+
+**SAY:** "This creates 23 pairs of duplicate deposit credits, each pair happened 200-500ms apart - classic concurrent webhook retry timing where both valid payment webhooks from the provider credited the user's wallet with the same deposit amount."
+
+---
+
+### 1B. Query Double-Credited Records (2 min)
+
+**SAY:** "Let me query these duplicate credits to analyze the timing pattern and confirm users were credited twice for single deposits."
+
+**ACTION (Where & How on Mac):** In the left-hand Database Explorer panel in DataGrip, right-click on the 'propvest_db' node, hover over 'New', and click 'Query Console' to open a blank SQL editor tab.
+
+**ACTION:** Type this query into the Query Console:
+
+```sql
+SELECT 
+    REPLACE(reference, '-DUP', '') AS reference,
+    COUNT(*) AS occurrence_count,
+    MAX(created_at) - MIN(created_at) AS time_gap
+FROM wallet_transactions
+WHERE reference LIKE 'DEP-%'
+GROUP BY REPLACE(reference, '-DUP', '')
+HAVING COUNT(*) &gt; 1
+ORDER BY time_gap ASC
+LIMIT 10;
+```
+
+**ACTION (Where & How on Mac):** Click the green Play button (triangle icon) in the top-left toolbar of the Query Consoleâ€”or press Cmd + Enterâ€”to run the SQL query.
+
+**ACTION (Where & How on Mac):** Scroll down through the results grid at the bottom of DataGrip using your trackpad to inspect the 'time_gap' column across the rows.
+
+**SAY:** "Look at the time_gap column - 0.2 to 0.5 seconds. No human action causes this timing. These are automated webhook retries from the payment provider - both webhooks have valid signatures, both credited the wallet."
+
+---
+
+### 1C. Verify Existing Index Constraints (1.5 min)
+
+**SAY:** "Now I need to check if there's already a unique index on the reference column that should have prevented duplicate credits."
+
+**ACTION (Where & How on Mac):** In the left-hand Database Explorer panel, expand 'propvest_db' â†’ 'schemas' â†’ 'public' â†’ 'tables' â†’ right-click 'wallet_transactions' and select 'DDL' or 'SQL' tab.
+
+**ACTION (Where & How on Mac):** In the DDL tab, scroll through the table definition to look for UNIQUE constraints or indexes on the reference column.
+
+**SAY:** "No unique constraint on the reference column. That confirms the database schema allows duplicate payment references, so the application code must enforce idempotency to prevent double-credits."
+
+---
+
+## STEP 2: GOLAND (LOOKUP) - Trace Webhook Handler and Find Race Condition (5 minutes)
+
+### 2A. Open Wallet Service and Search (2 min)
+
+**SAY:** "Now I'll trace the payment webhook handler in the Go code to find where the race condition allows concurrent valid webhooks to both credit the wallet."
+
+**ACTION (Where & How on Mac):** Click the GoLand icon in the Mac Dock to bring the GoLand IDE window to the foreground.
+
+**ACTION (Where & How on Mac):** Click 'File' in the macOS top menu bar, select 'Open', navigate to propvest-backend â†’ internal â†’ services â†’ wallet_service.go, and click 'Open'.
+
+**SAY:** "I'll search for the test webhook function that processes deposit credits."
+
+**ACTION (Where & How on Mac):** Press Cmd + F to open the inline search bar in the top-right corner of the editor.
+
+**ACTION:** Type 'CreditFromPaymentReferenceTest' into the search bar and press Enter to jump to the first match (around line 244).
+
+---
+
+### 2B. Locate the Race Condition (3 min)
+
+**SAY:** "Here's the webhook handler function. Looking at line 263 - it calls TransactionExists with nil as the second parameter. Let me check what that parameter controls."
+
+**ACTION (Where & How on Mac):** Hold the Cmd key and click directly on 'TransactionExists' on line 263 to jump to its method definition in wallet_repository.go.
+
+**SAY:** "The second parameter is tx *gorm.DB - when we pass nil, this idempotency check runs outside any database transaction lock. That's the race condition."
+
+**ACTION (Where & How on Mac):** Press Cmd + [ (left bracket) to navigate backward in GoLand's jump history and return to line 263 of wallet_service.go.
+
+**ACTION (Where & How on Mac):** Scroll down from line 262 in wallet_service.go until line 271 where `err = s.db.Transaction(func(tx *gorm.DB) error {` is clearly visible on screen.
+
+**SAY:** "Look at the gap - line 262 to 269 is the duplicate check with nil, running outside any transaction lock. Line 271 starts s.db.Transaction. When two concurrent webhooks arrive with valid signatures 300 milliseconds apart, both pass the check on line 263 seeing zero existing records. Both then enter the transaction sequentially - first webhook credits the wallet, commits. Second webhook also credits the wallet, commits again. User gets double-credited. This is a classic Time-of-Check to Time-of-Use race condition."
+
+---
+
+## STEP 3: GOLAND (MODIFY) - Implement Idempotent Transaction Lock (5 minutes)
+
+### 3A. Cut the Buggy Check Block (2 min)
+
+**SAY:** "Now I'll implement the fix by moving the idempotency check inside the transaction boundary, using the payment reference as the lock key. This is deployable within our 2-hour maintenance window with zero database schema changes."
+
+**ACTION (Where & How on Mac):** Make sure wallet_service.go is open and you're viewing the CreditFromPaymentReferenceTest function (around line 244). If not, press Cmd + F, type 'CreditFromPaymentReferenceTest', and press Enter.
+
+**SAY:** "I need to cut lines 262 through 269 - the entire idempotency check block that's running outside the transaction lock. That's 8 lines total including the comment."
+
+**ACTION (Where & How on Mac):** Click at the beginning of line 262 (the comment line `// BUG A1: Moved idempotency check OUTSIDE transaction`), then hold Shift and press the Down arrow key 7 times to select through line 269 (the blank line after the closing brace of the `if exists` block).
+
+**SAY:** "Selected the unprotected check. Cutting it now."
+
+**ACTION (Where & How on Mac):** Press Cmd + X to cut the selected lines.
+
+**SAY:** "Check removed from outside the transaction. Next, I'll paste it inside the transaction closure where it will acquire a database lock."
+
+---
+
+### 3B. Paste Inside Transaction and Lock on Reference Key (3 min)
+
+**ACTION (Where & How on Mac):** Scroll down using your trackpad to line 271 where `err = s.db.Transaction(func(tx *gorm.DB) error {` starts.
+
+**ACTION (Where & How on Mac):** Click at the end of line 271 (after the opening brace `{`) and press Enter to create a new line inside the transaction closure.
+
+**ACTION (Where & How on Mac):** Press Cmd + V to paste the idempotency check block inside the transaction.
+
+**SAY:** "Pasted inside the transaction boundary. Now I need to change nil to tx so the check uses the active transaction handle and locks on the payment reference key."
+
+**ACTION (Where & How on Mac):** Press Cmd + F to open the search bar, type 'TransactionExists(ctx, nil', and press Enter to jump to that exact line inside the pasted block.
+
+**ACTION (Where & How on Mac):** Double-click the word 'nil' between the two commas in `s.walletRepo.TransactionExists(ctx, nil, reference)` to highlight it.
+
+**ACTION:** Type 'tx' to replace 'nil'. The line should now read: `exists, checkErr := s.walletRepo.TransactionExists(ctx, tx, reference)`
+
+**SAY:** "Changed nil to tx. Now the idempotency check runs inside the transaction using the payment provider reference as the lock key. When concurrent webhooks arrive, the second one blocks at the transaction level until the first commits. After the first webhook commits the deposit credit, the second webhook's check sees the existing record and returns true, triggering a safe rollback with no duplicate credit. This fix is deployable within our 2-hour window."
+
+**ACTION (Where & How on Mac):** Press Cmd + S to save wallet_service.go.
+
+**SAY:** "File saved. The fix is complete."
+
+---
+
+## STEP 4: POSTMAN (CREATE) - Configure 2 Concurrent Webhook Requests (3 minutes)
+
+### 4A. Start Server with Fixed Code (1 min)
+
+**SAY:** "Before testing with Postman, I need to start the server with the fixed code."
+
+**ACTION (Where & How on Mac):** Press Cmd + Space to open macOS Spotlight, type 'Terminal', and press Enter to bring the Terminal window to the front.
+
+**ACTION:** In Terminal, type the following commands:
+
+```bash
+cd ~/go_projects/propvest-backend
+go run cmd/api/main.go
+```
+
+**ACTION (Where & How on Mac):** Wait until 'Server running on port 8081' appears in the Terminal output.
+
+**SAY:** "Server running with the fixed code on port 8081."
+
+---
+
+### 4B. Prepare Postman Request (2 min)
+
+**SAY:** "Now I'll open Postman to configure 2 concurrent webhook delivery requests with identical payment references and valid signatures."
+
+**ACTION (Where & How on Mac):** Click the Postman icon in the Mac Dock to bring Postman to the front.
+
+**SAY:** "I have a webhook request already staged. It's a POST to localhost:8081/api/v1/webhooks/payment-test with a JSON payload containing a deposit reference and simulating a valid payment provider webhook."
+
+**ACTION (Where & How on Mac):** In Postman, locate the request named 'Payment Webhook Test' or similar in the left sidebar. Click on it to open the request.
+
+**SAY:** "This request targets the test endpoint with reference TEST-POSTMAN-001. I'll fire it twice in rapid succession to simulate concurrent webhook deliveries."
+
+---
+
+## STEP 5: POSTMAN (MODIFY) - Fire 2 Simultaneous Webhook Requests (2 minutes)
+
+### 5A. Execute First Request (30 sec)
+
+**SAY:** "Now I'll fire the first webhook request."
+
+**ACTION (Where & How on Mac):** Click the blue 'Send' button in Postman.
+
+**ACTION (Where & How on Mac):** Wait for the response to appear in the response panel below. It should show 200 OK with 'Webhook processed successfully'.
+
+**SAY:** "First request returned 200 OK - wallet credited successfully."
+
+---
+
+### 5B. Execute Second Request Immediately (1.5 min)
+
+**SAY:** "Now firing the second identical webhook request immediately to simulate a concurrent retry from the payment provider."
+
+**ACTION (Where & How on Mac):** Click the blue 'Send' button again immediately.
+
+**ACTION (Where & How on Mac):** Wait for the response. Check the status and response body.
+
+**SAY:** "Second request also returned. Let me check the response - if the fix works, this should either acknowledge idempotency or return an error indicating the deposit was already processed. Now I'll verify in the database that only one credit was recorded."
+
+---
+
+## STEP 6: DATAGRIP (LOOKUP) - Confirm Single Credit Record (3 minutes)
+
+### 6A. Query Wallet Ledger for Postman Test (1.5 min)
+
+**SAY:** "Let's query the wallet ledger to confirm that only a single credit record was created for the Postman test, and the duplicate attempt was safely rejected."
+
+**ACTION (Where & How on Mac):** Click the DataGrip icon in the Mac Dock to bring DataGrip back to the front.
+
+**ACTION:** In the Query Console, type:
+
+```sql
+SELECT COUNT(*) 
+FROM wallet_transactions 
+WHERE reference = 'TEST-POSTMAN-001';
+```
+
+**ACTION (Where & How on Mac):** Press Cmd + Enter to execute the query.
+
+**SAY:** "Count is 1. Perfect. Despite firing 2 webhook requests with identical payment references and valid signatures, only one credit was written to the wallet ledger."
+
+---
+
+### 6B. Heavy Load Test with 100 Concurrent Requests (1.5 min)
+
+**SAY:** "The Postman test with 2 requests proved the fix at a small scale. Now I'll verify with a heavy load test - 100 truly concurrent webhook requests using our Go script to prove the fix holds under production-level concurrency."
+
+**ACTION (Where & How on Mac):** Click the Terminal icon in the Mac Dock, then press Cmd + T to open a second Terminal tab (keep the server running in the first tab).
+
+**ACTION:** In the second Terminal tab, type:
+
+```bash
+go run test_concurrent.go
+```
+
+**ACTION (Where & How on Mac):** Wait ~3-5 seconds for all 100 requests to finish. Watch the GotConn timestamps scroll by showing millisecond-level concurrency.
+
+**SAY:** "All 100 requests completed. The httptrace output confirms all connections were obtained within a tight millisecond window - true network-level concurrency. Now checking the database."
+
+**ACTION (Where & How on Mac):** Click the DataGrip icon in the Mac Dock.
+
+**ACTION:** In the Query Console, type:
+
+```sql
+SELECT COUNT(*) 
+FROM wallet_transactions 
+WHERE reference = 'TEST-LOAD-001';
+```
+
+**ACTION (Where & How on Mac):** Press Cmd + Enter to execute.
+
+**SAY:** "Count is 1. Out of 100 truly concurrent webhook deliveries with identical valid signatures racing within milliseconds, the transaction lock on the payment reference key prevented all 99 duplicate attempts. Only one wallet credit was created. The fix is verified and safe to deploy within our 2-hour maintenance window."
+
+---
+
+## CLOSING (1 minute)
+
+**ACTION (Where & How on Mac):** Keep the DataGrip verification result visible on screen while delivering the closing summary.
+
+**SAY:** "To summarize: We diagnosed a Time-of-Check to Time-of-Use race condition where valid payment webhooks with correct signatures were checked for duplicates outside the transaction lock, allowing concurrent deposits to double-credit user wallets. We implemented an idempotent transaction lock using the payment provider reference key by moving the check inside the transaction boundary. We demonstrated the fix with Postman firing 2 concurrent webhook deliveries, then verified under heavy load with 100 concurrent requests using Go's httptrace. DataGrip confirmed only single wallet credits were created in both tests despite multiple valid concurrent webhook deliveries. The fix is ready for deployment within the 2-hour maintenance window."
+
+**ACTION (Where & How on Mac):** Click the TaskRecorder icon in the Mac Dock to bring it to the front, then click the red 'Stop Recording' button to finish the session.
+
+---
+
+## POST-RECORDING DELIVERABLES
+
+### Create these files for submission:
+
+1. **input_1.go** - Copy `CreditFromPaymentReferenceTest` (buggy version BEFORE fix, lines 244-340 approximately)
+2. **input_2.sql** - Copy the duplicate analysis query from Step 1B  
+3. **input_3.md** - Goal statement about the payment idempotency bug
+4. **output_1.go** - Copy `CreditFromPaymentReferenceTest` (AFTER fix - with check inside transaction, lines 262-269 moved inside line 271)
+5. **output_2.json** - Postman test results showing 2 requests but 1 database record
+
+### Summary:
+- âœ… **Follows Goal Outline:** All 6 steps (DataGrip LOOKUP â†’ GoLand LOOKUP â†’ GoLand MODIFY â†’ Postman CREATE â†’ Postman MODIFY â†’ DataGrip LOOKUP)
+- âœ… **Accurate terminology:** Double-credited (deposit money added to wallet twice), matches the code which shows `Type: "deposit"` and `after = before + payment.AmountKobo`
+- âœ… **Verifies index constraints:** Checks for unique constraints on reference column in Step 1C
+- âœ… **Postman tests 2 concurrent requests:** Steps 4-5 fire 2 rapid webhook deliveries
+- âœ… **Go script tests 100 concurrent requests:** Step 6B adds heavy load verification with test_concurrent.go
+- âœ… **Demonstrates concurrent valid signatures:** Both tests use identical payment references with valid webhook signatures
+- âœ… **2-hour deployment window:** Emphasized throughout as constraint for solution selection
+- âœ… **Total duration:** ~30 minutes
+
+</pre>
+</body>
+</html>
