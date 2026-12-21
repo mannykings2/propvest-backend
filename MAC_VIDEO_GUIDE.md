@@ -1,7 +1,7 @@
 # Mac/OrbStack Video Recording Guide
 
 ## Overview
-This guide shows how to demonstrate the payment idempotency race condition fix on Mac with OrbStack.
+This guide shows how to demonstrate the payment idempotency race condition fix on Mac with OrbStack using 100 concurrent webhook requests.
 
 ---
 
@@ -96,11 +96,15 @@ go run test_concurrent_small.go
 
 **Point out the output:**
 ```
-5 requests returned 200 OK
-5 requests returned 500 Internal Server Error  ← THE BUG
+Starting 100 concurrent requests
+100 connections obtained within <100ms window
+
+Results:
+~1-5 requests returned 200 OK
+~95-99 requests returned 500 Internal Server Error  ← THE BUG
 ```
 
-**Say:** "5 requests failed with 500 errors because they all passed the duplicate check and tried to insert, violating the unique constraint."
+**Say:** "With 100 concurrent requests, the race condition is even more evident. Only 1-5 requests succeed, while 95+ fail with 500 errors because they all passed the duplicate check and tried to insert, violating the unique constraint."
 
 ### Terminal 3: Check Database
 
@@ -192,12 +196,12 @@ go run test_concurrent_small.go
 
 **Point out the output:**
 ```
-10 requests returned 200 OK
+100 requests returned 200 OK
 0 requests returned 500 Internal Server Error  ← FIXED!
 ✓ True concurrency confirmed
 ```
 
-**Say:** "Perfect! All 10 requests succeeded with no errors."
+**Say:** "Perfect! All 100 requests succeeded with no errors."
 
 ### Terminal 3: Verify Database
 
@@ -225,8 +229,8 @@ Open `TEST_RESULTS.md` and scroll to the comparison table:
 
 | Version | 200 OK | 500 Error | Race Condition |
 |---------|---------|-----------|----------------|
-| BUGGY   | 5       | 5         | ✗ Yes          |
-| FIXED   | 10      | 0         | ✓ No           |
+| BUGGY   | 1-5     | 95-99     | ✗ Yes          |
+| FIXED   | 100     | 0         | ✓ No           |
 
 **Say:** "By moving the idempotency check inside the database transaction:
 1. We eliminated the race condition

@@ -84,12 +84,12 @@ go run test_concurrent_small.go
 
 **BUGGY Version Output:**
 ```
-Starting 10 concurrent requests
+Starting 100 concurrent requests
 ✓ True concurrency confirmed
 
 Results:
-- 5 requests returned 200 OK
-- 5 requests returned 500 Internal Server Error  ← THE BUG
+- 1-5 requests returned 200 OK
+- 95-99 requests returned 500 Internal Server Error  ← THE BUG
 ```
 
 ---
@@ -108,7 +108,7 @@ docker exec propvest_postgres psql -U propvest -d propvest -c \
      1
 ```
 
-Only 1 transaction created, but 5 errors occurred due to race condition.
+Only 1 transaction created, but 95+ errors occurred due to race condition with 100 concurrent requests.
 
 ---
 

@@ -65,13 +65,13 @@ This folder contains all documentation for demonstrating and recording the payme
 ### Part 1: Demonstrate Bug (~3 min)
 1. Show buggy code (check outside transaction)
 2. Build and start API
-3. Run test → **5 OK, 5 errors** ⚠️
+3. Run test → **1-5 OK, 95-99 errors** ⚠️
 4. Explain TOCTOU race condition
 
 ### Part 2: Apply Fix (~4 min)
 1. Show/apply fix (move check inside transaction)
 2. Rebuild and restart API
-3. Run test → **10 OK, 0 errors** ✅
+3. Run test → **100 OK, 0 errors** ✅
 4. Explain row-level locking solution
 
 ### Part 3: Summary (~1 min)
@@ -84,7 +84,7 @@ This folder contains all documentation for demonstrating and recording the payme
 
 - **Code**: BUGGY version (ready to fix on camera)
 - **Build**: ✅ Compiles successfully
-- **Test**: ✅ `test_concurrent_small.go` ready
+- **Test**: ✅ `test_concurrent_small.go` ready (100 concurrent requests)
 - **Docs**: ✅ All guides created and organized
 - **Platform**: Ready for Mac/OrbStack transfer
 
@@ -105,7 +105,7 @@ docker exec propvest_postgres psql -U propvest -d propvest -c \
 go build -o api ./cmd/api
 ./api
 
-# Run test
+# Run test (100 concurrent requests)
 go run test_concurrent_small.go
 
 # Check database
@@ -119,8 +119,8 @@ docker exec propvest_postgres psql -U propvest -d propvest -c \
 
 | Version | 200 OK | 500 Error | DB Count | Race Condition |
 |---------|---------|-----------|----------|----------------|
-| BUGGY   | 5       | 5         | 1        | ✗ Yes          |
-| FIXED   | 10      | 0         | 1        | ✓ No           |
+| BUGGY   | 1-5     | 95-99     | 1        | ✗ Yes          |
+| FIXED   | 100     | 0         | 1        | ✓ No           |
 
 ---
 

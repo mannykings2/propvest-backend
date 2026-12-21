@@ -10,7 +10,7 @@ import (
 )
 
 func main() {
-	const numRequests = 10
+	const numRequests = 100
 	reference := "TEST-LOAD-001"
 
 	payload := fmt.Sprintf(`{
@@ -117,6 +117,6 @@ func main() {
 	fmt.Println("Run this query to verify:")
 	fmt.Printf("SELECT COUNT(*) FROM wallet_transactions WHERE reference = '%s';\n", reference)
 	fmt.Println("\nExpected results:")
-	fmt.Println("  BUGGY version: 2-10 transactions (race condition)")
-	fmt.Println("  FIXED version: 1 transaction (idempotent)")
+	fmt.Println("  BUGGY version: Multiple errors due to race condition")
+	fmt.Println("  FIXED version: 100 OK, 0 errors, 1 transaction (idempotent)")
 }
