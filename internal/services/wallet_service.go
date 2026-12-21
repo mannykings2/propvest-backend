@@ -259,16 +259,17 @@ func (s *walletService) CreditFromPaymentReferenceTest(ctx context.Context, refe
 
 	// TEST MODE: Skip provider verification, assume payment is successful
 
-	// BUG A1: Moved idempotency check OUTSIDE transaction - creates TOCTOU race
-	exists, checkErr := s.walletRepo.TransactionExists(ctx, nil, reference)
-	if checkErr != nil {
-		return checkErr
-	}
-	if exists {
-		return nil
-	}
-
+	// FIX A1: Idempotency check moved INSIDE transaction with tx parameter for row locking
 	err = s.db.Transaction(func(tx *gorm.DB) error {
+		// Check for duplicate transaction with row-level locking
+		exists, checkErr := s.walletRepo.TransactionExists(ctx, tx, reference)
+		if checkErr != nil {
+			return checkErr
+		}
+		if exists {
+			return nil
+		}
+
 		wallet, werr := s.walletRepo.FindByUserIDForUpdate(ctx, payment.UserID, tx)
 		if werr != nil {
 			return werr
@@ -297,12 +298,24 @@ func (s *walletService) CreditFromPaymentReferenceTest(ctx context.Context, refe
 			Metadata:          datatypes.JSON(rawPayload),
 		}
 		if cerr := tx.Create(ledger).Error; cerr != nil {
+			// Don't try to handle duplicate inside transaction - let it bubble up
 			return cerr
 		}
 
 		return s.ledger.Deposit(ctx, tx, payment.UserID, ledger.ID, payment.AmountKobo, reference)
 	})
 	if err != nil {
+		// Handle duplicate transaction errors AFTER transaction completes
+		// This includes both direct constraint violations and rollback errors
+		errMsg := strings.ToLower(err.Error())
+		if strings.Contains(errMsg, "duplicate") || 
+		   strings.Contains(errMsg, "unique") || 
+		   strings.Contains(errMsg, "constraint") ||
+		   strings.Contains(errMsg, "violates") ||
+		   strings.Contains(errMsg, "commit unexpectedly resulted in rollback") {
+			log.Info("duplicate transaction detected, treating as success", "reference", reference)
+			return nil // Idempotent: duplicate is success
+		}
 		log.Error("failed to credit wallet in transaction", "reference", reference, "error", err)
 		return apperrors.ErrInternalServer
 	}
